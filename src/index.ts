@@ -2,6 +2,10 @@ export { Config } from './config.js'
 export {
   loadStrideRuntime,
   StrideRuntimeClient,
+  type BatchEditOp,
+  type BatchEditResponse,
+  type BatchReadRequest,
+  type BatchReadResponse,
   type CompactResult,
   type ContextPackResult,
   type DedupDecision,

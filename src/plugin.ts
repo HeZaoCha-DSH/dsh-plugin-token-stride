@@ -2,7 +2,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolExecution, ToolExecutionResult, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { Config } from './config.js'
-import { loadStrideRuntime, type StrideRuntimeClient, type ToolDescriptor } from './native.js'
+import {
+  loadStrideRuntime,
+  type BatchEditOp,
+  type BatchReadRequest,
+  type StrideRuntimeClient,
+  type ToolDescriptor,
+} from './native.js'
 
 export const name = 'token-stride'
 export const inject = ['tools'] as const
@@ -61,22 +67,32 @@ function collectLiveCallIds(options: GenerateOptions): string[] {
   return ids
 }
 
-function resolveWorkspaceRoot(ctx: Context, exec: ToolRunContext | undefined, fallback?: string): string {
+function resolveWorkspacePolicy(
+  ctx: Context,
+  exec: ToolRunContext | undefined,
+  fallback?: string,
+): { workspaceRoot: string; readOnly: boolean } {
   try {
     const policySvc = ctx.get('sandboxPolicy') as
-      | { resolve?: (input: { session: unknown }) => { workspaceRoot?: string } }
+      | { resolve?: (input: { session: unknown }) => { workspaceRoot?: string; mode?: string } }
       | undefined
     const session = exec?.agent?.session
     if (policySvc?.resolve && session) {
       const resolved = policySvc.resolve({ session })
-      if (typeof resolved?.workspaceRoot === 'string' && resolved.workspaceRoot.length > 0) {
-        return resolved.workspaceRoot
-      }
+      const root =
+        typeof resolved?.workspaceRoot === 'string' && resolved.workspaceRoot.length > 0
+          ? resolved.workspaceRoot
+          : (fallback ?? process.cwd())
+      return { workspaceRoot: root, readOnly: resolved?.mode === 'read-only' }
     }
   } catch {
     // Fall back when sandboxPolicy is absent in standalone/unit test hosts.
   }
-  return fallback ?? process.cwd()
+  return { workspaceRoot: fallback ?? process.cwd(), readOnly: false }
+}
+
+function resolveWorkspaceRoot(ctx: Context, exec: ToolRunContext | undefined, fallback?: string): string {
+  return resolveWorkspacePolicy(ctx, exec, fallback).workspaceRoot
 }
 
 function extractUserMessageText(message: unknown): string {
@@ -249,7 +265,20 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
       output: {
         schema: { type: 'object', additionalProperties: true },
         render(_args, value) {
-          return [{ type: 'text', text: JSON.stringify(value) }]
+          const items = (value as { items?: { ok: boolean; path?: string; error?: string; outline?: { path: string; language: string; lineCount: number; revision: string; imports: string[]; symbols: { kind: string; signature: string; startLine: number; endLine: number }[] } }[] })?.items ?? []
+          const lines: string[] = []
+          for (const item of items) {
+            if (!item.ok || !item.outline) {
+              lines.push(`! ${item.path ?? '<unknown>'}: ${item.error ?? 'failed'}`)
+              continue
+            }
+            const o = item.outline
+            lines.push(`=== ${o.path} (${o.language}, ${o.lineCount}L, rev=${o.revision}) ===`)
+            for (const s of o.symbols) {
+              lines.push(`L${s.startLine}-${s.endLine} ${s.kind} ${s.signature}`)
+            }
+          }
+          return [{ type: 'text', text: lines.join('\n') }]
         },
       },
       async execute(rawArgs: unknown, exec) {
@@ -313,6 +342,58 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const maxTokens = typeof args.maxTokens === 'number' ? args.maxTokens : 2000
         const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
         return rt.contextPack(root, query, subPath, maxTokens) as unknown as Record<string, unknown>
+      },
+    })
+
+    registerTool({
+      name: 'stride_batch_read',
+      description: 'Read multiple files (by symbol names or line ranges) in one turn with byte budget and nearest-path recovery hints.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['items'],
+        properties: {
+          items: { type: 'array', description: 'Up to 32 file read requests ({ path, symbols?, offsetLine?, limitLines? }).' },
+          maxTotalBytes: { type: 'integer', default: 65536, description: 'Combined byte budget.' },
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render(_args, value) {
+          return [{ type: 'text', text: JSON.stringify(value) }]
+        },
+      },
+      async execute(rawArgs: unknown, exec) {
+        const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
+        const items = Array.isArray(args.items) ? (args.items as BatchReadRequest[]) : []
+        const maxTotalBytes = typeof args.maxTotalBytes === 'number' ? args.maxTotalBytes : 65536
+        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
+        return rt.batchRead(root, items, maxTotalBytes) as unknown as Record<string, unknown>
+      },
+    })
+
+    registerTool({
+      name: 'stride_batch_edit',
+      description: 'Atomically preflight and apply multi-file exact edits with optional expectedRevision CAS and self-healing mismatch hints.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['edits'],
+        properties: {
+          edits: { type: 'array', description: 'Up to 64 edits ({ path, oldText, newText, expectedRevision? }).' },
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render(_args, value) {
+          return [{ type: 'text', text: JSON.stringify(value) }]
+        },
+      },
+      async execute(rawArgs: unknown, exec) {
+        const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
+        const edits = Array.isArray(args.edits) ? (args.edits as BatchEditOp[]) : []
+        const { workspaceRoot, readOnly } = resolveWorkspacePolicy(ctx, exec, options.workspaceRootFallback)
+        return rt.batchEdit(workspaceRoot, readOnly, edits) as unknown as Record<string, unknown>
       },
     })
   }

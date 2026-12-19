@@ -126,6 +126,49 @@ export interface ContextPackResult {
   truncated: boolean
 }
 
+export interface BatchReadRequest {
+  path: string
+  symbols?: string[]
+  offsetLine?: number
+  limitLines?: number
+}
+
+export interface BatchReadResponse {
+  items: {
+    path: string
+    ok: boolean
+    revision: string | null
+    content: string | null
+    error: string | null
+    suggestions: string[]
+  }[]
+  totalBytes: number
+  truncated: boolean
+}
+
+export interface BatchEditOp {
+  path: string
+  oldText: string
+  newText: string
+  expectedRevision?: string
+}
+
+export interface BatchEditResponse {
+  ok: boolean
+  appliedFiles: number
+  receipts: {
+    path: string
+    revisionBefore: string
+    revisionAfter: string
+    bytesDelta: number
+  }[]
+  errorCode: string | null
+  errorMessage: string | null
+  retryable: boolean
+  recoveryHint: string | null
+  suggestions: string[]
+}
+
 export interface RawStrideRuntime {
   abiVersion(): number
   recordLlmStep(sessionId: string, inputTokens: number, cachedTokens: number, outputTokens: number, durationMs: number): void
@@ -141,6 +184,8 @@ export interface RawStrideRuntime {
   outlineFilesJson(workspaceRoot: string, paths: string[]): string
   readSymbolsJson(workspaceRoot: string, path: string, symbols: string[]): string
   contextPackJson(workspaceRoot: string, query: string, subPath: string | null | undefined, maxTokens: number): string
+  batchReadJson(workspaceRoot: string, requestsJson: string, maxTotalBytes: number): string
+  batchEditJson(workspaceRoot: string, readOnly: boolean, editsJson: string): string
   disposeSession(sessionId: string): void
   dispose(): void
 }
@@ -225,6 +270,14 @@ export class StrideRuntimeClient {
 
   contextPack(workspaceRoot: string, query: string, subPath?: string, maxTokens = 2000): ContextPackResult {
     return JSON.parse(this.raw.contextPackJson(workspaceRoot, query, subPath ?? null, clampU32(maxTokens))) as ContextPackResult
+  }
+
+  batchRead(workspaceRoot: string, requests: BatchReadRequest[], maxTotalBytes = 65536): BatchReadResponse {
+    return JSON.parse(this.raw.batchReadJson(workspaceRoot, JSON.stringify(requests), clampU32(maxTotalBytes))) as BatchReadResponse
+  }
+
+  batchEdit(workspaceRoot: string, readOnly: boolean, edits: BatchEditOp[]): BatchEditResponse {
+    return JSON.parse(this.raw.batchEditJson(workspaceRoot, readOnly, JSON.stringify(edits))) as BatchEditResponse
   }
 
   disposeSession(sessionId: string): void {

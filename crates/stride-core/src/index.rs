@@ -164,8 +164,7 @@ pub fn read_safe_utf8(workspace_root: &Path, rel_or_abs: &str) -> Result<(String
     }
     if meta.len() > MAX_READ_BYTES {
         return Err(format!(
-            "FILE_TOO_LARGE: {rel} exceeds {} bytes",
-            MAX_READ_BYTES
+            "FILE_TOO_LARGE: {rel} exceeds {MAX_READ_BYTES} bytes"
         ));
     }
     let content =

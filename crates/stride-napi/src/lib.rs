@@ -4,6 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Mutex;
 use stride_core::ast::{build_context_pack, extract_outline, read_symbols};
+use stride_core::batch::{BatchEditOp, BatchReadRequest, execute_batch_edit, execute_batch_read};
 use stride_core::compact::{RefStore, compact_json_output, compact_shell_output};
 use stride_core::dedup::ReadDedupStore;
 use stride_core::index::{WorkspaceIndexCache, read_safe_utf8, search_files};
@@ -62,7 +63,7 @@ impl StrideRuntime {
 
     #[napi]
     pub fn abi_version(&self) -> u32 {
-        2
+        3
     }
 
     #[napi]
@@ -338,6 +339,54 @@ impl StrideRuntime {
                 max_tokens as usize,
             )
             .map_err(Error::from_reason)?;
+            to_json(&res)
+        })
+    }
+
+    #[napi]
+    pub fn batch_read_json(
+        &self,
+        workspace_root: String,
+        requests_json: String,
+        max_total_bytes: u32,
+    ) -> Result<String> {
+        guard_ffi(|| {
+            let requests: Vec<BatchReadRequest> = serde_json::from_str(&requests_json)
+                .map_err(|e| Error::from_reason(format!("invalid requests_json: {e}")))?;
+            let mut inner = self
+                .state
+                .lock()
+                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
+            let res = execute_batch_read(
+                &mut inner.index_cache,
+                Path::new(&workspace_root),
+                &requests,
+                max_total_bytes as usize,
+            );
+            to_json(&res)
+        })
+    }
+
+    #[napi]
+    pub fn batch_edit_json(
+        &self,
+        workspace_root: String,
+        read_only: bool,
+        edits_json: String,
+    ) -> Result<String> {
+        guard_ffi(|| {
+            let edits: Vec<BatchEditOp> = serde_json::from_str(&edits_json)
+                .map_err(|e| Error::from_reason(format!("invalid edits_json: {e}")))?;
+            let mut inner = self
+                .state
+                .lock()
+                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
+            let res = execute_batch_edit(
+                &mut inner.index_cache,
+                Path::new(&workspace_root),
+                read_only,
+                &edits,
+            );
             to_json(&res)
         })
     }

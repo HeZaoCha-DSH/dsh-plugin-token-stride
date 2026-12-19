@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod batch;
 pub mod compact;
 pub mod dedup;
 pub mod index;
+pub mod recover;
 pub mod router;
 pub mod telemetry;
 
