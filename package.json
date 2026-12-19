@@ -1,6 +1,6 @@
 {
   "name": "dsh-token-stride",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "type": "module",
   "sideEffects": false,
   "description": "Rust + N-API token-efficiency, output compaction, zero-turn routing and AST code intelligence plugin for DeepSeek Harness",
@@ -39,6 +39,9 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
+    "docs/**/*.md",
     "LICENSE",
     "package.json"
   ],
@@ -70,6 +73,7 @@
     "build:ts": "node scripts/build-ts.mjs",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "lint": "oxlint src test scripts",
+    "docs:check": "node scripts/docs-check.mjs",
     "test": "vitest run",
     "test:dsh-e2e": "node scripts/test-dsh-e2e.mjs",
     "bench": "node bench/run.mjs",

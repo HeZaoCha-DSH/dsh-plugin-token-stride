@@ -39,6 +39,7 @@ $:
             pnpm build
             pnpm typecheck
             pnpm lint
+            pnpm docs:check
         - name: test, benchmark and npm-global package check
           script: |
             set -eu
@@ -74,6 +75,7 @@ $:
             pnpm build
             pnpm typecheck
             pnpm lint
+            pnpm docs:check
             pnpm test
             pnpm bench
             pnpm package:check -- --require-native --npm-global
@@ -118,6 +120,7 @@ $:
             pnpm build
             pnpm typecheck
             pnpm lint
+            pnpm docs:check
             pnpm test
             pnpm bench
             pnpm package:check -- --require-native --npm-global
