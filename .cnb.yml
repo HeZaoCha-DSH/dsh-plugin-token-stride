@@ -1,0 +1,136 @@
+# CNB 云原生构建与版本发布流水线（dsh-token-stride）
+$:
+  push:
+    - name: ci-linux-amd64
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      docker:
+        image: node:24-bookworm
+      stages:
+        - name: setup rust and pnpm
+          script: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            if ! command -v cargo >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
+            fi
+            corepack enable
+            corepack prepare pnpm@12.5.1 --activate
+            rustc --version
+            node -v
+            pnpm -v
+        - name: install js dependencies
+          script: |
+            set -eu
+            pnpm install --frozen-lockfile
+        - name: rust fmt, clippy and unit tests
+          script: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets --locked -- -D warnings
+            cargo test --workspace --locked
+        - name: build native addon and typescript
+          script: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            pnpm build
+            pnpm typecheck
+            pnpm lint
+        - name: test, benchmark and package check
+          script: |
+            set -eu
+            pnpm test
+            pnpm bench
+            pnpm package:check -- --require-native
+
+  pull_request:
+    - name: pr-linux-amd64
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      docker:
+        image: node:24-bookworm
+      stages:
+        - name: setup rust and pnpm
+          script: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            if ! command -v cargo >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
+            fi
+            corepack enable
+            corepack prepare pnpm@12.5.1 --activate
+        - name: install, verify and package check
+          script: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            pnpm install --frozen-lockfile
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets --locked -- -D warnings
+            cargo test --workspace --locked
+            pnpm build
+            pnpm typecheck
+            pnpm lint
+            pnpm test
+            pnpm bench
+            pnpm package:check -- --require-native
+
+  tag_push:
+    - name: release-npm-linux-amd64
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      docker:
+        image: node:24-bookworm
+      stages:
+        - name: validate semantic version tag
+          script: |
+            set -eu
+            case "${CNB_BRANCH:-}" in
+              v*) echo "Releasing tag ${CNB_BRANCH}" ;;
+              *) echo "Skipping non-version tag: ${CNB_BRANCH:-<unknown>}"; exit 0 ;;
+            esac
+            PKG_VER="$(node -p "require('./package.json').version")"
+            if [ "v${PKG_VER}" != "${CNB_BRANCH}" ]; then
+              echo "Tag ${CNB_BRANCH} does not match package.json version v${PKG_VER}"
+              exit 1
+            fi
+        - name: setup rust and pnpm
+          script: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            if ! command -v cargo >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
+            fi
+            corepack enable
+            corepack prepare pnpm@12.5.1 --activate
+        - name: full quality gates before publish
+          script: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            pnpm install --frozen-lockfile
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets --locked -- -D warnings
+            cargo test --workspace --locked
+            pnpm build
+            pnpm typecheck
+            pnpm lint
+            pnpm test
+            pnpm bench
+            pnpm package:check -- --require-native
+        - name: publish package to CNB npm registry
+          script: |
+            set -eu
+            case "${CNB_BRANCH:-}" in
+              v*) ;;
+              *) exit 0 ;;
+            esac
+            REGISTRY="https://npm.cnb.cool/he.zaocha/Harness-Agent/Plugins/plugins/-/packages/"
+            AUTH_HOST="//npm.cnb.cool/he.zaocha/Harness-Agent/Plugins/plugins/-/packages/:_authToken=${CNB_TOKEN}"
+            TMP_NPMRC="$(mktemp)"
+            trap 'rm -f "$TMP_NPMRC"' EXIT
+            printf "registry=%s\n%s\nalways-auth=true\n" "$REGISTRY" "$AUTH_HOST" > "$TMP_NPMRC"
+            npm publish --userconfig "$TMP_NPMRC" --registry "$REGISTRY" --access public
+            echo "Published dsh-token-stride@${CNB_BRANCH} to ${REGISTRY}"

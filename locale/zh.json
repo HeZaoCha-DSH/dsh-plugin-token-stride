@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Token Stride（省流加速）",
+    "description": "面向 DeepSeek Harness 的高性能 Rust + N-API 省 Token 与提速插件：提供全局输出压缩、跨工具去重、零轮次路由、AST 语义精读与声明式批处理。"
+  }
+}

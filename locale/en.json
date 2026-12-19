@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Token Stride",
+    "description": "High-performance Rust + N-API token-efficiency, output compaction, zero-turn routing and AST code intelligence plugin for DeepSeek Harness."
+  }
+}

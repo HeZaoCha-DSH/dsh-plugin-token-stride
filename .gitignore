@@ -1,0 +1,9 @@
+node_modules/
+lib/
+target/
+native/
+coverage/
+dist/
+*.tgz
+*.log
+.DS_Store
