@@ -114,15 +114,16 @@ impl RefStore {
             };
         };
 
+        let kw_lower = keyword
+            .filter(|kw| !kw.is_empty())
+            .map(str::to_ascii_lowercase);
         let all_lines: Vec<(usize, &str)> = raw
             .lines()
             .enumerate()
             .map(|(idx, line)| (idx + 1, line))
-            .filter(|(_, line)| match keyword {
-                Some(kw) if !kw.is_empty() => {
-                    line.to_ascii_lowercase().contains(&kw.to_ascii_lowercase())
-                }
-                _ => true,
+            .filter(|(_, line)| match kw_lower.as_deref() {
+                Some(kw) => line.to_ascii_lowercase().contains(kw),
+                None => true,
             })
             .collect();
 

@@ -57,6 +57,7 @@ pub struct BatchEditReceipt {
 #[serde(rename_all = "camelCase")]
 pub struct BatchEditResponse {
     pub ok: bool,
+    pub effect_state: String,
     pub applied_files: usize,
     pub receipts: Vec<BatchEditReceipt>,
     pub error_code: Option<String>,
@@ -311,9 +312,28 @@ pub fn execute_batch_edit(
         entry.working_text = entry.working_text.replacen(&op.old_text, &op.new_text, 1);
     }
 
-    // Phase 2: Atomic Temp-File + Rename Commit
+    // Phase 2: Atomic Temp-File + Rename Commit (with TOCTOU symlink re-check & honest partial reporting)
     let mut receipts = Vec::with_capacity(staged.len());
     for (_, entry) in staged {
+        if let Ok(meta) = fs::symlink_metadata(&entry.full_path)
+            && meta.file_type().is_symlink()
+        {
+            if !receipts.is_empty() {
+                cache.invalidate(workspace_root);
+            }
+            return fail_edit_with_receipts(
+                "POLICY_DENIED",
+                &format!(
+                    "Target {} became a symlink before commit; aborted.",
+                    entry.rel_path
+                ),
+                false,
+                None,
+                Vec::new(),
+                receipts,
+            );
+        }
+
         let new_rev = fnv1a_hex(entry.working_text.as_bytes());
         let parent = entry.full_path.parent().unwrap_or(workspace_root);
         let tmp_name = format!(
@@ -325,22 +345,30 @@ pub fn execute_batch_edit(
 
         if let Err(e) = fs::write(&tmp_path, entry.working_text.as_bytes()) {
             let _ = fs::remove_file(&tmp_path);
-            return fail_edit(
+            if !receipts.is_empty() {
+                cache.invalidate(workspace_root);
+            }
+            return fail_edit_with_receipts(
                 "WRITE_FAILED",
                 &format!("Failed writing temp file for {}: {e}", entry.rel_path),
                 false,
                 None,
                 Vec::new(),
+                receipts,
             );
         }
         if let Err(e) = fs::rename(&tmp_path, &entry.full_path) {
             let _ = fs::remove_file(&tmp_path);
-            return fail_edit(
+            if !receipts.is_empty() {
+                cache.invalidate(workspace_root);
+            }
+            return fail_edit_with_receipts(
                 "RENAME_FAILED",
                 &format!("Failed committing {}: {e}", entry.rel_path),
                 false,
                 None,
                 Vec::new(),
+                receipts,
             );
         }
 
@@ -356,6 +384,7 @@ pub fn execute_batch_edit(
     cache.invalidate(workspace_root);
     BatchEditResponse {
         ok: true,
+        effect_state: "committed".to_owned(),
         applied_files: receipts.len(),
         receipts,
         error_code: None,
@@ -373,10 +402,31 @@ fn fail_edit(
     recovery_hint: Option<String>,
     suggestions: Vec<String>,
 ) -> BatchEditResponse {
+    fail_edit_with_receipts(
+        code,
+        message,
+        retryable,
+        recovery_hint,
+        suggestions,
+        Vec::new(),
+    )
+}
+
+fn fail_edit_with_receipts(
+    code: &str,
+    message: &str,
+    retryable: bool,
+    recovery_hint: Option<String>,
+    suggestions: Vec<String>,
+    receipts: Vec<BatchEditReceipt>,
+) -> BatchEditResponse {
+    let applied_files = receipts.len();
+    let effect_state = if applied_files > 0 { "partial" } else { "none" };
     BatchEditResponse {
         ok: false,
-        applied_files: 0,
-        receipts: Vec::new(),
+        effect_state: effect_state.to_owned(),
+        applied_files,
+        receipts,
         error_code: Some(code.to_owned()),
         error_message: Some(message.to_owned()),
         retryable,

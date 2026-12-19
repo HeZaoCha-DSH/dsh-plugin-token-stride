@@ -74,12 +74,6 @@ export interface IndexedFile {
   modifiedMs: number
 }
 
-export interface SearchHit {
-  path: string
-  line: number
-  text: string
-}
-
 export interface SymbolEntry {
   kind: string
   name: string
@@ -155,6 +149,7 @@ export interface BatchEditOp {
 
 export interface BatchEditResponse {
   ok: boolean
+  effectState: 'none' | 'partial' | 'committed'
   appliedFiles: number
   receipts: {
     path: string
@@ -180,7 +175,7 @@ export interface RawStrideRuntime {
   dedupReadJson(sessionId: string, key: string, callId: string, content: string, liveCallIds: string[]): string
   routeToolsJson(userMessage: string, availableToolsJson: string, alreadyUnlocked: string[]): string
   scanWorkspaceJson(workspaceRoot: string, forceRefresh: boolean): string
-  searchWorkspaceJson(workspaceRoot: string, query: string, subPath: string | null | undefined, maxHits: number): string
+  invalidateWorkspaceCache(workspaceRoot: string): void
   outlineFilesJson(workspaceRoot: string, paths: string[]): string
   readSymbolsJson(workspaceRoot: string, path: string, symbols: string[]): string
   contextPackJson(workspaceRoot: string, query: string, subPath: string | null | undefined, maxTokens: number): string
@@ -256,8 +251,8 @@ export class StrideRuntimeClient {
     return JSON.parse(this.raw.scanWorkspaceJson(workspaceRoot, forceRefresh)) as IndexedFile[]
   }
 
-  searchWorkspace(workspaceRoot: string, query: string, subPath?: string, maxHits = 60): SearchHit[] {
-    return JSON.parse(this.raw.searchWorkspaceJson(workspaceRoot, query, subPath ?? null, clampU32(maxHits))) as SearchHit[]
+  invalidateWorkspaceCache(workspaceRoot: string): void {
+    this.raw.invalidateWorkspaceCache(workspaceRoot)
   }
 
   outlineFiles(workspaceRoot: string, paths: string[]): { ok: boolean; outline?: FileOutline; path?: string; error?: string }[] {

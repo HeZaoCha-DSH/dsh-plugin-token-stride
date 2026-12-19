@@ -2,10 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const MAX_INDEX_FILES: usize = 4096;
 const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SEARCH_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const CACHE_TTL: Duration = Duration::from_secs(5);
 const SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -34,9 +36,15 @@ pub struct SearchHit {
     pub text: String,
 }
 
+#[derive(Debug)]
+struct CachedScan {
+    scanned_at: Instant,
+    files: Vec<IndexedFile>,
+}
+
 #[derive(Debug, Default)]
 pub struct WorkspaceIndexCache {
-    roots: HashMap<String, Vec<IndexedFile>>,
+    roots: HashMap<String, CachedScan>,
     order: VecDeque<String>,
 }
 
@@ -53,8 +61,11 @@ impl WorkspaceIndexCache {
         let canonical_root = fs::canonicalize(workspace_root)
             .map_err(|e| format!("workspace root inaccessible: {e}"))?;
         let key = canonical_root.to_string_lossy().into_owned();
-        if !force_refresh && let Some(cached) = self.roots.get(&key) {
-            return Ok(cached.clone());
+        if !force_refresh
+            && let Some(cached) = self.roots.get(&key)
+            && cached.scanned_at.elapsed() < CACHE_TTL
+        {
+            return Ok(cached.files.clone());
         }
 
         let mut files = Vec::new();
@@ -71,7 +82,13 @@ impl WorkspaceIndexCache {
             }
             self.order.push_back(key.clone());
         }
-        self.roots.insert(key, files.clone());
+        self.roots.insert(
+            key,
+            CachedScan {
+                scanned_at: Instant::now(),
+                files: files.clone(),
+            },
+        );
         Ok(files)
     }
 
@@ -90,19 +107,55 @@ impl WorkspaceIndexCache {
 }
 
 pub fn is_credential_path(rel_path: &str) -> bool {
-    let lower = rel_path.to_ascii_lowercase();
+    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
     let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+    if lower.contains("/.aws/")
+        || lower.starts_with(".aws/")
+        || lower.contains("/.ssh/")
+        || lower.starts_with(".ssh/")
+    {
+        return true;
+    }
     file_name == ".env"
         || file_name.starts_with(".env.")
+        || file_name == ".npmrc"
+        || file_name == ".netrc"
+        || file_name == ".pypirc"
+        || file_name == ".git-credentials"
+        || file_name == "kubeconfig"
         || file_name.ends_with(".pem")
         || file_name.ends_with(".key")
+        || file_name.ends_with(".pfx")
+        || file_name.ends_with(".p12")
+        || file_name.ends_with(".jks")
         || file_name == "id_rsa"
         || file_name == "id_ed25519"
         || file_name == "credentials.json"
         || file_name == "secrets.json"
 }
 
-/// Resolves a workspace-relative path safely without following symlinks outside the workspace root.
+/// Checks every path component under `canonical_root` with `symlink_metadata` so neither leaf nor
+/// ancestor directory symlinks can be silently traversed.
+fn ensure_no_symlink_components(canonical_root: &Path, candidate: &Path) -> Result<(), String> {
+    let Ok(rel) = candidate.strip_prefix(canonical_root) else {
+        return Ok(());
+    };
+    let mut cur = canonical_root.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            return Err(format!(
+                "POLICY_DENIED: symlink component rejected: {}",
+                rel.to_string_lossy()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves a workspace-relative path safely without following symlinks outside or inside the workspace root.
 pub fn resolve_safe_path(
     workspace_root: &Path,
     rel_or_abs: &str,
@@ -126,7 +179,7 @@ pub fn resolve_safe_path(
         canonical_root.join(input)
     };
 
-    // Check symlink metadata before canonicalization so symlinks are never silently followed.
+    ensure_no_symlink_components(&canonical_root, &candidate)?;
     if let Ok(meta) = fs::symlink_metadata(&candidate)
         && meta.file_type().is_symlink()
     {
@@ -172,6 +225,21 @@ pub fn read_safe_utf8(workspace_root: &Path, rel_or_abs: &str) -> Result<(String
     Ok((rel, content))
 }
 
+/// Zero-allocation ASCII case-insensitive substring check.
+fn contains_ascii_icase(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle_lower.len() {
+        return false;
+    }
+    haystack.windows(needle_lower.len()).any(|win| {
+        win.iter()
+            .zip(needle_lower)
+            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+    })
+}
+
 pub fn search_files(
     cache: &mut WorkspaceIndexCache,
     workspace_root: &Path,
@@ -182,13 +250,17 @@ pub fn search_files(
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let files = cache.scan(workspace_root, false)?;
+    let canonical_root =
+        fs::canonicalize(workspace_root).map_err(|e| format!("INVALID_WORKSPACE: {e}"))?;
+    let files = cache.scan(&canonical_root, false)?;
     let prefix = sub_path
         .map(|s| s.trim_matches('/').replace('\\', "/"))
         .unwrap_or_default();
-    let needle = query.to_ascii_lowercase();
+    let needle_lower = query.to_ascii_lowercase();
+    let needle_bytes = needle_lower.as_bytes();
     let limit = max_hits.clamp(1, 200);
     let mut hits = Vec::new();
+    let mut scanned_bytes: u64 = 0;
 
     for f in files {
         if !prefix.is_empty() && !f.rel_path.starts_with(&prefix) {
@@ -197,11 +269,19 @@ pub fn search_files(
         if f.bytes > MAX_READ_BYTES || is_credential_path(&f.rel_path) {
             continue;
         }
-        let Ok((_, content)) = read_safe_utf8(workspace_root, &f.rel_path) else {
+        if scanned_bytes.saturating_add(f.bytes) > MAX_SEARCH_TOTAL_BYTES {
+            break;
+        }
+        let full = canonical_root.join(&f.rel_path);
+        if ensure_no_symlink_components(&canonical_root, &full).is_err() {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&full) else {
             continue;
         };
+        scanned_bytes = scanned_bytes.saturating_add(content.len() as u64);
         for (idx, line) in content.lines().enumerate() {
-            if line.to_ascii_lowercase().contains(&needle) {
+            if contains_ascii_icase(line.as_bytes(), needle_bytes) {
                 hits.push(SearchHit {
                     path: f.rel_path.clone(),
                     line: idx + 1,
@@ -272,7 +352,10 @@ mod tests {
     fn blocks_credential_paths_and_parent_traversal() {
         assert!(is_credential_path(".env"));
         assert!(is_credential_path("config/.env.production"));
+        assert!(is_credential_path(".npmrc"));
+        assert!(is_credential_path(".aws/credentials"));
         assert!(is_credential_path("keys/server.pem"));
+        assert!(is_credential_path("certs/client.p12"));
         assert!(!is_credential_path("src/env_config.ts"));
 
         let tmp = std::env::temp_dir();

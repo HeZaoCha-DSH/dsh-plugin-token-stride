@@ -411,19 +411,61 @@ fn take_ident(s: &str) -> Option<String> {
 fn find_brace_block_end(lines: &[&str], start_idx: usize) -> usize {
     let mut depth: i32 = 0;
     let mut seen_open = false;
+    let mut in_block_comment = false;
+
     for (offset, line) in lines[start_idx..].iter().enumerate() {
-        for ch in line.chars() {
-            if ch == '{' {
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        let mut quote: u8 = 0;
+        let mut escaped = false;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_block_comment {
+                if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    in_block_comment = false;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if quote != 0 {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == quote {
+                    quote = 0;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                break;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+            if b == b'"' || b == b'\'' || b == b'`' {
+                quote = b;
+                i += 1;
+                continue;
+            }
+            if b == b'{' {
                 depth += 1;
                 seen_open = true;
-            } else if ch == '}' {
+            } else if b == b'}' {
                 depth -= 1;
                 if seen_open && depth <= 0 {
                     return start_idx + offset;
                 }
             }
+            i += 1;
         }
-        if !seen_open && line.trim_end().ends_with(';') {
+        if !seen_open && !in_block_comment && line.trim_end().ends_with(';') {
             return start_idx + offset;
         }
     }

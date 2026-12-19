@@ -91,14 +91,23 @@ describe('Phase 2 & Phase 3: Zero-Turn Routing, Direct Dispatch & AST Code Intel
     expect(pack.files[0]?.snippets.length).toBeGreaterThan(0)
   })
 
-  it('dispatches hidden long-tail tools in the same turn via stride_dispatch', async () => {
+  it('dispatches hidden long-tail tools in the same turn via stride_dispatch and rejects unhidden ones', async () => {
     const registered = new Map<string, { name: string; description: string; parameters: unknown; execute: (args: unknown, exec: unknown) => Promise<unknown> }>()
+    const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
     registered.set('jira_create_issue', {
       name: 'jira_create_issue',
       description: 'Create Jira issue',
       parameters: { type: 'object', required: ['title'] },
       async execute(args: unknown) {
         return { created: true, args }
+      },
+    })
+    registered.set('pwsh', {
+      name: 'pwsh',
+      description: 'Run PowerShell command',
+      parameters: { type: 'object', required: ['command'] },
+      async execute() {
+        return { executed: true }
       },
     })
 
@@ -120,7 +129,10 @@ describe('Phase 2 & Phase 3: Zero-Turn Routing, Direct Dispatch & AST Code Intel
         }
         return undefined
       },
-      on() {
+      on(event: string, fn: (...args: unknown[]) => unknown) {
+        const list = handlers.get(event) ?? []
+        list.push(fn)
+        handlers.set(event, list)
         return () => {}
       },
       effect() {},
@@ -141,12 +153,35 @@ describe('Phase 2 & Phase 3: Zero-Turn Routing, Direct Dispatch & AST Code Intel
       { runtime: rt },
     )
 
+    // Route turn 1 for reading code: jira_create_issue and pwsh are placed into hiddenTools
+    const agent = { session: { id: 's-disp' } }
+    for (const h of handlers.get('agent/inbox/claimed') ?? []) {
+      h({ agent, message: '请查看 src/auth.ts 文件结构' })
+    }
+
     const dispatch = registered.get('stride_dispatch')!
+    // Allowed: genuinely hidden long-tail tool
     const res = (await dispatch.execute(
       { name: 'jira_create_issue', args: { title: 'Fix token leak' } },
-      { agent: { session: { id: 's-disp' } } },
+      { agent },
     )) as { ok: boolean; result: { created: boolean } }
     expect(res.ok).toBe(true)
     expect(res.result.created).toBe(true)
+
+    // Denied: already unlocked (no longer in hiddenTools)
+    const repeat = (await dispatch.execute(
+      { name: 'jira_create_issue', args: { title: 'Again' } },
+      { agent },
+    )) as { ok: boolean; error: string }
+    expect(repeat.ok).toBe(false)
+    expect(repeat.error).toContain('DISPATCH_DENIED')
+
+    // Denied: unknown/arbitrary tool not in hiddenTools
+    const bad = (await dispatch.execute(
+      { name: 'arbitrary_unlisted_tool', args: {} },
+      { agent },
+    )) as { ok: boolean; error: string }
+    expect(bad.ok).toBe(false)
+    expect(bad.error).toContain('DISPATCH_DENIED')
   })
 })

@@ -1,0 +1,345 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { Config, applyWithRuntime, loadStrideRuntime, type StrideRuntimeClient } from '../src/index.js'
+
+const runtimes: StrideRuntimeClient[] = []
+const tempDirs: string[] = []
+
+function makeRuntime(): StrideRuntimeClient {
+  const rt = loadStrideRuntime()
+  runtimes.push(rt)
+  return rt
+}
+
+function makeWorkspace(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'token-stride-harden-'))
+  tempDirs.push(dir)
+  mkdirSync(join(dir, 'src'), { recursive: true })
+  mkdirSync(join(dir, '.aws'), { recursive: true })
+  mkdirSync(join(dir, 'certs'), { recursive: true })
+  writeFileSync(join(dir, '.npmrc'), '//registry.example.com/:_authToken=secret\n')
+  writeFileSync(join(dir, '.aws', 'credentials'), '[default]\naws_secret_access_key=nope\n')
+  writeFileSync(join(dir, 'certs', 'client.p12'), 'binary-cert-bytes')
+  writeFileSync(
+    join(dir, 'src', 'tricky.ts'),
+    [
+      'export function withBraces(x: string): string {',
+      '  const close = "}" // }',
+      '  const single = \'}\'',
+      '  const tpl = `value=${x} }`',
+      '  /* block comment } { */',
+      '  return close + single + tpl',
+      '}',
+      'export function afterTricky(): number {',
+      '  return 42',
+      '}',
+      '',
+    ].join('\n'),
+  )
+  return dir
+}
+
+const fullConfig = Config({
+  enableTelemetry: true,
+  enableCompaction: true,
+  enableReadDedup: true,
+  enableZeroTurnRouting: true,
+  enableCodeTools: true,
+  shellMaxBytes: 1024,
+  jsonMaxBytes: 1024,
+})
+
+afterEach(() => {
+  for (const rt of runtimes.splice(0)) rt.dispose()
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+describe('v1.1.0 Security, Stability & Performance Hardening', () => {
+  it('fails closed (POLICY_DENIED) in stride_batch_edit when sandboxPolicy is missing or throws', async () => {
+    const ws = makeWorkspace()
+    for (const mode of ['missing', 'throw'] as const) {
+      const tools = new Map<string, { execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>> }>()
+      const fakeCtx = {
+        get(service: string) {
+          if (service === 'tools') {
+            return {
+              register(def: { name: string; execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>> }) {
+                tools.set(def.name, def)
+                return () => tools.delete(def.name)
+              },
+            }
+          }
+          if (service === 'sandboxPolicy' && mode === 'throw') {
+            return {
+              resolve() {
+                throw new Error('policy service down')
+              },
+            }
+          }
+          return undefined
+        },
+        on() {
+          return () => {}
+        },
+        effect() {},
+      }
+
+      const rt = makeRuntime()
+      applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt, workspaceRootFallback: ws })
+      const res = await tools.get('stride_batch_edit')!.execute(
+        { edits: [{ path: 'src/tricky.ts', oldText: 'return 42', newText: 'return 99' }] },
+        { agent: { session: { id: `s-fc-${mode}` } } },
+      )
+      expect(res.ok).toBe(false)
+      expect(res.effectState).toBe('none')
+      expect(res.errorCode).toBe('POLICY_DENIED')
+    }
+  })
+
+  it('denies unhidden or out-of-scope tools in stride_dispatch and passes agent scope on lookup', async () => {
+    const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
+    const registered = new Map<string, { name: string; description: string; parameters: unknown; execute: (args: unknown, exec: unknown) => Promise<unknown> }>()
+    let lookupScope: unknown
+    registered.set('jira_get_issue', {
+      name: 'jira_get_issue',
+      description: 'Get Jira issue details',
+      parameters: { type: 'object' },
+      async execute() {
+        return { key: 'TS-1' }
+      },
+    })
+    const agent = { session: { id: 's-scope' } }
+
+    const fakeCtx = {
+      get(service: string) {
+        if (service === 'tools') {
+          return {
+            register(def: { name: string; description: string; parameters: unknown; execute: (args: unknown, exec: unknown) => Promise<unknown> }) {
+              registered.set(def.name, def)
+              return () => registered.delete(def.name)
+            },
+            get(name: string, scope?: unknown) {
+              lookupScope = scope
+              return registered.get(name)
+            },
+            getAll() {
+              return Array.from(registered.values())
+            },
+          }
+        }
+        return undefined
+      },
+      on(event: string, fn: (...args: unknown[]) => unknown) {
+        const list = handlers.get(event) ?? []
+        list.push(fn)
+        handlers.set(event, list)
+        return () => {}
+      },
+      effect() {},
+    }
+
+    const rt = makeRuntime()
+    applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+    const dispatch = registered.get('stride_dispatch')!
+
+    // Without inbox routing, hiddenTools is empty -> denied
+    const unrouted = (await dispatch.execute({ name: 'jira_get_issue', args: {} }, { agent })) as { ok: boolean; error: string }
+    expect(unrouted.ok).toBe(false)
+    expect(unrouted.error).toContain('DISPATCH_DENIED')
+
+    // After routing hides jira_get_issue, dispatch succeeds and passes agent scope
+    for (const h of handlers.get('agent/inbox/claimed') ?? []) {
+      h({ agent, message: '请分析 src/tricky.ts 的实现' })
+    }
+    const ok = (await dispatch.execute({ name: 'jira_get_issue', args: {} }, { agent })) as { ok: boolean; result: { key: string } }
+    expect(ok.ok).toBe(true)
+    expect(ok.result.key).toBe('TS-1')
+    expect(lookupScope).toBe(agent)
+  })
+
+  it('blocks extended credential paths (.npmrc, .aws/credentials, certs/client.p12) across outline, batchRead and batchEdit', () => {
+    const rt = makeRuntime()
+    const ws = makeWorkspace()
+    const targets = ['.npmrc', '.aws/credentials', 'certs/client.p12']
+
+    const outlines = rt.outlineFiles(ws, targets)
+    expect(outlines.every((o) => !o.ok && (o.error ?? '').includes('CREDENTIAL_DENIED'))).toBe(true)
+
+    const reads = rt.batchRead(ws, targets.map((path) => ({ path })))
+    expect(reads.items.every((i) => !i.ok && (i.error ?? '').includes('CREDENTIAL_DENIED'))).toBe(true)
+
+    for (const path of targets) {
+      const edit = rt.batchEdit(ws, false, [{ path, oldText: 'a', newText: 'b' }])
+      expect(edit.ok).toBe(false)
+      expect(edit.effectState).toBe('none')
+      expect(edit.errorMessage ?? '').toContain('CREDENTIAL_DENIED')
+    }
+  })
+
+  it('keeps brace matching accurate when strings or comments contain braces', () => {
+    const rt = makeRuntime()
+    const ws = makeWorkspace()
+    const outline = rt.outlineFiles(ws, ['src/tricky.ts'])
+    expect(outline[0]?.ok).toBe(true)
+    const syms = outline[0]?.outline?.symbols ?? []
+    expect(syms.map((s) => s.name)).toEqual(['withBraces', 'afterTricky'])
+    expect(syms[0]?.startLine).toBe(1)
+    expect(syms[0]?.endLine).toBe(7)
+
+    const body = rt.readSymbols(ws, 'src/tricky.ts', ['withBraces'])
+    expect(body.found[0]?.code).toContain('return close + single + tpl')
+  })
+
+  it('retains DSH control-plane tools in router and releases Native restriction on PTC-only prompt assembly', async () => {
+    const rt = makeRuntime()
+    const controlTools = [
+      'run_code',
+      'exit_plan_mode',
+      'ask_user_question',
+      'subagent',
+      'subagent_fork',
+      'todo_write',
+      'create_goal',
+      'get_goal',
+      'update_goal',
+      'present',
+    ]
+    const available = [
+      ...controlTools.map((name) => ({ name, description: `Control tool ${name}` })),
+      { name: 'jira_sync', description: 'Sync Jira' },
+    ]
+    const plan = rt.routeTools('explain src/tricky.ts', available, [])
+    for (const name of controlTools) {
+      expect(plan.allowTools).toContain(name)
+    }
+    expect(plan.hiddenTools).toContain('jira_sync')
+
+    // Verify PTC-only prompt assembly releases restriction
+    let released = false
+    const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
+    const fakeCtx = {
+      get(service: string) {
+        if (service === 'tools') {
+          return {
+            register() {
+              return () => {}
+            },
+            getAll() {
+              return available
+            },
+          }
+        }
+        return undefined
+      },
+      on(event: string, fn: (...args: unknown[]) => unknown) {
+        const list = handlers.get(event) ?? []
+        list.push(fn)
+        handlers.set(event, list)
+        return () => {}
+      },
+      effect() {},
+    }
+
+    applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+    const agent = {
+      session: { id: 's-ptc' },
+      ctx: {
+        get() {
+          return {
+            restrict() {
+              return () => {
+                released = true
+              }
+            },
+          }
+        },
+      },
+    }
+    for (const h of handlers.get('agent/inbox/claimed') ?? []) {
+      h({ agent, message: 'explain src/tricky.ts' })
+    }
+    for (const h of handlers.get('system-prompt/assemble') ?? []) {
+      const assembled = await (h as (a: unknown, c: unknown, n: () => Promise<{ sections: { name: string; order: number; text: string; interpolate: boolean }[] }>) => Promise<{ sections: { name: string }[] }>)(
+        {},
+        { agent },
+        async () => ({ sections: [{ name: 'tools:ptc-only', order: 100, text: 'PTC mode active', interpolate: false }] }),
+      )
+      expect(assembled.sections.some((s) => s.name === 'token-stride:long-tail-index')).toBe(false)
+    }
+    expect(released).toBe(true)
+  })
+
+  it('safely handles frozen ToolExecutionResult in tools/result without throwing', () => {
+    const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
+    const fakeCtx = {
+      get(service: string) {
+        if (service === 'tools') {
+          return {
+            register() {
+              return () => {}
+            },
+          }
+        }
+        return undefined
+      },
+      on(event: string, fn: (...args: unknown[]) => unknown) {
+        const list = handlers.get(event) ?? []
+        list.push(fn)
+        handlers.set(event, list)
+        return () => {}
+      },
+      effect() {},
+    }
+
+    const rt = makeRuntime()
+    applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+    const frozenText = Array.from({ length: 120 }, (_, i) => `test s::c${i} ... ok`).join('\n') + '\ntest result: ok.'
+    const frozenResult = Object.freeze({
+      content: Object.freeze([{ type: 'text', text: frozenText }]),
+      isError: false,
+    })
+
+    expect(() => {
+      for (const h of handlers.get('tools/result') ?? []) {
+        h({ name: 'ops_bash', callId: 'c-frz', agent: { session: { id: 's-frz' } } }, frozenResult)
+      }
+    }).not.toThrow()
+    // Original frozen text remains intact
+    expect(frozenResult.content[0]?.text).toBe(frozenText)
+  })
+
+  it('refreshes contextPack immediately after invalidateWorkspaceCache sees a newly created file', () => {
+    const rt = makeRuntime()
+    const ws = makeWorkspace()
+    const before = rt.contextPack(ws, 'UNIQUE_MARKER_V110')
+    expect(before.totalHits).toBe(0)
+
+    writeFileSync(join(ws, 'src', 'fresh.ts'), 'export const UNIQUE_MARKER_V110 = true\n')
+    rt.invalidateWorkspaceCache(ws)
+    const after = rt.contextPack(ws, 'UNIQUE_MARKER_V110')
+    expect(after.totalHits).toBe(1)
+    expect(after.files[0]?.path).toBe('src/fresh.ts')
+  })
+
+  it('reports effectState=committed on success and effectState=none on preflight failure', () => {
+    const rt = makeRuntime()
+    const ws = makeWorkspace()
+
+    const fail = rt.batchEdit(ws, false, [
+      { path: 'src/tricky.ts', oldText: 'DOES_NOT_EXIST', newText: 'X' },
+    ])
+    expect(fail.ok).toBe(false)
+    expect(fail.effectState).toBe('none')
+    expect(fail.appliedFiles).toBe(0)
+
+    const ok = rt.batchEdit(ws, false, [
+      { path: 'src/tricky.ts', oldText: 'return 42', newText: 'return 100' },
+    ])
+    expect(ok.ok).toBe(true)
+    expect(ok.effectState).toBe('committed')
+    expect(ok.appliedFiles).toBe(1)
+    expect(rt.abiVersion()).toBe(4)
+  })
+})

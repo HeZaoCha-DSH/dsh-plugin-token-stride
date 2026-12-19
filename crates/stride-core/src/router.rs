@@ -21,6 +21,18 @@ pub struct RoutePlan {
 }
 
 const CORE_TOOLS: &[&str] = &[
+    // DSH control-plane & workflow tools must never be hidden (prevents Plan/PTC deadlocks).
+    "run_code",
+    "exit_plan_mode",
+    "ask_user_question",
+    "subagent",
+    "subagent_fork",
+    "todo_write",
+    "create_goal",
+    "get_goal",
+    "update_goal",
+    "present",
+    // Core read/search + stride tools
     "read",
     "glob",
     "grep",

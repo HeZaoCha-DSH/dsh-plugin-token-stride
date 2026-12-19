@@ -7,25 +7,24 @@ use stride_core::ast::{build_context_pack, extract_outline, read_symbols};
 use stride_core::batch::{BatchEditOp, BatchReadRequest, execute_batch_edit, execute_batch_read};
 use stride_core::compact::{RefStore, compact_json_output, compact_shell_output};
 use stride_core::dedup::ReadDedupStore;
-use stride_core::index::{WorkspaceIndexCache, read_safe_utf8, search_files};
+use stride_core::index::{WorkspaceIndexCache, read_safe_utf8};
 use stride_core::router::{ToolDescriptor, route_tools};
 use stride_core::telemetry::TelemetryStore;
 
-struct InnerState {
+/// Hot-path in-memory state (never blocked by disk I/O).
+struct HotState {
     telemetry: TelemetryStore,
     refs: RefStore,
     dedup: ReadDedupStore,
-    index_cache: WorkspaceIndexCache,
     disposed: bool,
 }
 
-impl InnerState {
+impl HotState {
     fn new() -> Self {
         Self {
             telemetry: TelemetryStore::new(),
             refs: RefStore::new(),
             dedup: ReadDedupStore::new(),
-            index_cache: WorkspaceIndexCache::new(),
             disposed: false,
         }
     }
@@ -47,7 +46,8 @@ fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
 
 #[napi]
 pub struct StrideRuntime {
-    state: Mutex<InnerState>,
+    hot: Mutex<HotState>,
+    disk: Mutex<WorkspaceIndexCache>,
 }
 
 #[napi]
@@ -56,14 +56,15 @@ impl StrideRuntime {
     pub fn new() -> Result<Self> {
         guard_ffi(|| {
             Ok(Self {
-                state: Mutex::new(InnerState::new()),
+                hot: Mutex::new(HotState::new()),
+                disk: Mutex::new(WorkspaceIndexCache::new()),
             })
         })
     }
 
     #[napi]
     pub fn abi_version(&self) -> u32 {
-        3
+        4
     }
 
     #[napi]
@@ -76,14 +77,14 @@ impl StrideRuntime {
         duration_ms: u32,
     ) -> Result<()> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
+            let mut hot = self
+                .hot
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            if inner.disposed {
+                .map_err(|_| Error::from_reason("stride hot state mutex poisoned"))?;
+            if hot.disposed {
                 return Ok(());
             }
-            inner.telemetry.record_llm_step(
+            hot.telemetry.record_llm_step(
                 &session_id,
                 u64::from(input_tokens),
                 u64::from(cached_tokens),
@@ -105,14 +106,14 @@ impl StrideRuntime {
         is_error: bool,
     ) -> Result<()> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
+            let mut hot = self
+                .hot
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            if inner.disposed {
+                .map_err(|_| Error::from_reason("stride hot state mutex poisoned"))?;
+            if hot.disposed {
                 return Ok(());
             }
-            inner.telemetry.record_tool_call(
+            hot.telemetry.record_tool_call(
                 &session_id,
                 &tool_name,
                 u64::from(duration_ms),
@@ -127,14 +128,14 @@ impl StrideRuntime {
     #[napi]
     pub fn telemetry_snapshot_json(&self, session_id: String) -> Result<Option<String>> {
         guard_ffi(|| {
-            let inner = self
-                .state
+            let hot = self
+                .hot
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            if inner.disposed {
+                .map_err(|_| Error::from_reason("stride hot state mutex poisoned"))?;
+            if hot.disposed {
                 return Ok(None);
             }
-            match inner.telemetry.snapshot(&session_id) {
+            match hot.telemetry.snapshot(&session_id) {
                 Some(snap) => Ok(Some(to_json(&snap)?)),
                 None => Ok(None),
             }
@@ -149,11 +150,11 @@ impl StrideRuntime {
         max_bytes: u32,
     ) -> Result<String> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
+            let mut hot = self
+                .hot
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            let res = compact_shell_output(&mut inner.refs, &session_id, &raw, max_bytes as usize);
+                .map_err(|_| Error::from_reason("stride hot state mutex poisoned"))?;
+            let res = compact_shell_output(&mut hot.refs, &session_id, &raw, max_bytes as usize);
             to_json(&res)
         })
     }
@@ -166,11 +167,11 @@ impl StrideRuntime {
         max_bytes: u32,
     ) -> Result<String> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
+            let mut hot = self
+                .hot
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            let res = compact_json_output(&mut inner.refs, &session_id, &raw, max_bytes as usize);
+                .map_err(|_| Error::from_reason("stride hot state mutex poisoned"))?;
+            let res = compact_json_output(&mut hot.refs, &session_id, &raw, max_bytes as usize);
             to_json(&res)
         })
     }
@@ -185,11 +186,11 @@ impl StrideRuntime {
         keyword: Option<String>,
     ) -> Result<String> {
         guard_ffi(|| {
-            let inner = self
-                .state
+            let hot = self
+                .hot
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            let res = inner.refs.read(
+                .map_err(|_| Error::from_reason("stride hot state mutex poisoned"))?;
+            let res = hot.refs.read(
                 &session_id,
                 &ref_id,
                 offset_line as usize,
@@ -210,13 +211,12 @@ impl StrideRuntime {
         live_call_ids: Vec<String>,
     ) -> Result<String> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
+            let mut hot = self
+                .hot
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
+                .map_err(|_| Error::from_reason("stride hot state mutex poisoned"))?;
             let res =
-                inner
-                    .dedup
+                hot.dedup
                     .check_or_record(&session_id, &key, &call_id, &content, &live_call_ids);
             to_json(&res)
         })
@@ -244,12 +244,11 @@ impl StrideRuntime {
         force_refresh: bool,
     ) -> Result<String> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
+            let mut disk = self
+                .disk
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            let files = inner
-                .index_cache
+                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
+            let files = disk
                 .scan(Path::new(&workspace_root), force_refresh)
                 .map_err(Error::from_reason)?;
             to_json(&files)
@@ -257,27 +256,14 @@ impl StrideRuntime {
     }
 
     #[napi]
-    pub fn search_workspace_json(
-        &self,
-        workspace_root: String,
-        query: String,
-        sub_path: Option<String>,
-        max_hits: u32,
-    ) -> Result<String> {
+    pub fn invalidate_workspace_cache(&self, workspace_root: String) -> Result<()> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
+            let mut disk = self
+                .disk
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            let hits = search_files(
-                &mut inner.index_cache,
-                Path::new(&workspace_root),
-                &query,
-                sub_path.as_deref(),
-                max_hits as usize,
-            )
-            .map_err(Error::from_reason)?;
-            to_json(&hits)
+                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
+            disk.invalidate(Path::new(&workspace_root));
+            Ok(())
         })
     }
 
@@ -327,12 +313,12 @@ impl StrideRuntime {
         max_tokens: u32,
     ) -> Result<String> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
+            let mut disk = self
+                .disk
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
+                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
             let res = build_context_pack(
-                &mut inner.index_cache,
+                &mut disk,
                 Path::new(&workspace_root),
                 &query,
                 sub_path.as_deref(),
@@ -353,12 +339,12 @@ impl StrideRuntime {
         guard_ffi(|| {
             let requests: Vec<BatchReadRequest> = serde_json::from_str(&requests_json)
                 .map_err(|e| Error::from_reason(format!("invalid requests_json: {e}")))?;
-            let mut inner = self
-                .state
+            let mut disk = self
+                .disk
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
+                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
             let res = execute_batch_read(
-                &mut inner.index_cache,
+                &mut disk,
                 Path::new(&workspace_root),
                 &requests,
                 max_total_bytes as usize,
@@ -377,16 +363,11 @@ impl StrideRuntime {
         guard_ffi(|| {
             let edits: Vec<BatchEditOp> = serde_json::from_str(&edits_json)
                 .map_err(|e| Error::from_reason(format!("invalid edits_json: {e}")))?;
-            let mut inner = self
-                .state
+            let mut disk = self
+                .disk
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            let res = execute_batch_edit(
-                &mut inner.index_cache,
-                Path::new(&workspace_root),
-                read_only,
-                &edits,
-            );
+                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
+            let res = execute_batch_edit(&mut disk, Path::new(&workspace_root), read_only, &edits);
             to_json(&res)
         })
     }
@@ -394,13 +375,13 @@ impl StrideRuntime {
     #[napi]
     pub fn dispose_session(&self, session_id: String) -> Result<()> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
+            let mut hot = self
+                .hot
                 .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            inner.telemetry.dispose_session(&session_id);
-            inner.refs.dispose_session(&session_id);
-            inner.dedup.dispose_session(&session_id);
+                .map_err(|_| Error::from_reason("stride hot state mutex poisoned"))?;
+            hot.telemetry.dispose_session(&session_id);
+            hot.refs.dispose_session(&session_id);
+            hot.dedup.dispose_session(&session_id);
             Ok(())
         })
     }
@@ -408,15 +389,23 @@ impl StrideRuntime {
     #[napi]
     pub fn dispose(&self) -> Result<()> {
         guard_ffi(|| {
-            let mut inner = self
-                .state
-                .lock()
-                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
-            inner.disposed = true;
-            inner.telemetry = TelemetryStore::new();
-            inner.refs = RefStore::new();
-            inner.dedup = ReadDedupStore::new();
-            inner.index_cache.clear();
+            {
+                let mut hot = self
+                    .hot
+                    .lock()
+                    .map_err(|_| Error::from_reason("stride hot state mutex poisoned"))?;
+                hot.disposed = true;
+                hot.telemetry = TelemetryStore::new();
+                hot.refs = RefStore::new();
+                hot.dedup = ReadDedupStore::new();
+            }
+            {
+                let mut disk = self
+                    .disk
+                    .lock()
+                    .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
+                disk.clear();
+            }
             Ok(())
         })
     }

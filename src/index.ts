@@ -14,7 +14,6 @@ export {
   type RawStrideRuntime,
   type RefReadResult,
   type RoutePlan,
-  type SearchHit,
   type SessionSummary,
   type SymbolBody,
   type SymbolEntry,

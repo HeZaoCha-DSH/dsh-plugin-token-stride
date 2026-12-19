@@ -15,7 +15,20 @@ export const inject = ['tools'] as const
 export { Config }
 
 const SHELL_TOOLS = new Set(['pwsh', 'bash', 'ops_bash', 'shell', 'run_command'])
+const WRITE_TOOLS = new Set([
+  'write',
+  'edit',
+  'apply_patch',
+  'ops_write_file',
+  'ops_edit_file',
+  'ops_replace',
+  'ops_copy',
+  'ops_move',
+  'ops_remove',
+  'stride_batch_edit',
+])
 const READ_TOOLS = new Set(['read', 'ops_inspect_local_file', 'ops_read_files', 'stride_read_symbol', 'stride_batch_read'])
+const MAX_SESSIONS = 32
 
 export interface ApplyOptions {
   runtime?: StrideRuntimeClient
@@ -25,8 +38,21 @@ export interface ApplyOptions {
 
 interface SessionRouteState {
   unlocked: Set<string>
+  hiddenTools: Set<string>
   compactIndex: string
   restriction?: (() => void) | undefined
+}
+
+function tryReplaceTextContent(result: ToolExecutionResult, text: string): boolean {
+  try {
+    if (!result || Object.isFrozen(result)) return false
+    const rec = result as { content?: unknown }
+    if (Array.isArray(rec.content) && Object.isFrozen(rec.content)) return false
+    rec.content = [{ type: 'text', text }]
+    return true
+  } catch {
+    return false
+  }
 }
 
 function extractText(content: readonly { type?: string; text?: string }[] | undefined): string | null {
@@ -83,12 +109,13 @@ function resolveWorkspacePolicy(
         typeof resolved?.workspaceRoot === 'string' && resolved.workspaceRoot.length > 0
           ? resolved.workspaceRoot
           : (fallback ?? process.cwd())
-      return { workspaceRoot: root, readOnly: resolved?.mode === 'read-only' }
+      const writable = resolved?.mode === 'workspace-write' || resolved?.mode === 'danger-full-access'
+      return { workspaceRoot: root, readOnly: !writable }
     }
   } catch {
-    // Fall back when sandboxPolicy is absent in standalone/unit test hosts.
+    // Fail closed when sandboxPolicy throws or is unavailable.
   }
-  return { workspaceRoot: fallback ?? process.cwd(), readOnly: false }
+  return { workspaceRoot: fallback ?? process.cwd(), readOnly: true }
 }
 
 function resolveWorkspaceRoot(ctx: Context, exec: ToolRunContext | undefined, fallback?: string): string {
@@ -229,12 +256,19 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         }
         const sessionId = exec?.agent?.session?.id
         const state = sessionId ? routesBySession.get(sessionId) : undefined
-        if (state) state.unlocked.add(targetName)
+        if (!state || !state.hiddenTools.has(targetName)) {
+          return {
+            ok: false,
+            error: `DISPATCH_DENIED: ${targetName} is not in this session's hidden long-tail index.`,
+          }
+        }
 
-        const target = toolsService?.get?.(targetName)
+        const target = toolsService?.get?.(targetName, exec?.agent)
         if (!target) {
           return { ok: false, error: `TOOL_NOT_FOUND: ${targetName} is not registered in this scope.` }
         }
+        state.hiddenTools.delete(targetName)
+        state.unlocked.add(targetName)
         try {
           const result = await target.execute(args.args ?? {}, exec)
           return { ok: true, tool: targetName, result } as unknown as Record<string, unknown>
@@ -412,14 +446,14 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
             if (!text) return
             let state = routesBySession.get(sessionId)
             if (!state) {
-              if (routesBySession.size >= 32) {
+              if (routesBySession.size >= MAX_SESSIONS) {
                 const oldestKey = routesBySession.keys().next().value
                 if (oldestKey !== undefined) {
                   routesBySession.get(oldestKey)?.restriction?.()
                   routesBySession.delete(oldestKey)
                 }
               }
-              state = { unlocked: new Set<string>(), compactIndex: '' }
+              state = { unlocked: new Set<string>(), hiddenTools: new Set<string>(), compactIndex: '' }
               routesBySession.set(sessionId, state)
             }
             // Temporarily release prior restriction to read full available tool list cleanly.
@@ -428,6 +462,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
             const available = listDescriptors(toolsService, agent)
             const plan = rt.routeTools(text, available, Array.from(state.unlocked))
             for (const t of plan.allowTools) state.unlocked.add(t)
+            state.hiddenTools = new Set(plan.hiddenTools)
             state.compactIndex = plan.compactIndex
             if (plan.hiddenTools.length > 0) {
               try {
@@ -451,7 +486,16 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
             const assembled = await next()
             const sessionId = context?.agent?.session?.id
             const state = sessionId ? routesBySession.get(sessionId) : undefined
-            if (!state || !state.compactIndex) return assembled
+            if (!state) return assembled
+            // PTC-only scopes expose only `run_code`; never keep Native allowlist restrictions active there.
+            const isPtcOnly = assembled.sections.some((s) => s.name === 'tools:ptc-only' && s.text.trim().length > 0)
+            if (isPtcOnly) {
+              state.restriction?.()
+              state.restriction = undefined
+              state.compactIndex = ''
+              return assembled
+            }
+            if (!state.compactIndex) return assembled
             return {
               ...assembled,
               sections: [
@@ -477,6 +521,10 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
           const startedAt = Date.now()
           const sessionId = (genOptions as { sessionId?: string }).sessionId
           if (sessionId) {
+            if (!liveCallsBySession.has(sessionId) && liveCallsBySession.size >= MAX_SESSIONS) {
+              const oldestKey = liveCallsBySession.keys().next().value
+              if (oldestKey !== undefined) liveCallsBySession.delete(oldestKey)
+            }
             liveCallsBySession.set(sessionId, collectLiveCallIds(genOptions))
           }
           let inputTokens = 0
@@ -546,24 +594,25 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
             const key = buildReadKey(exec.name, (exec as unknown as { args?: unknown; input?: unknown }).args ?? (exec as unknown as { input?: unknown }).input)
             const liveIds = liveCallsBySession.get(sessionId) ?? []
             const decision = rt.dedupRead(sessionId, key, callId, text, liveIds)
-            if (decision.kind !== 'full') {
-              ;(result as { content: { type: 'text'; text: string }[] }).content = [{ type: 'text', text: decision.text }]
+            if (decision.kind !== 'full' && tryReplaceTextContent(result, decision.text)) {
               finalBytes = Buffer.byteLength(decision.text, 'utf8')
             }
           } else if (config.enableCompaction && !exec.name.startsWith('stride_')) {
             if (SHELL_TOOLS.has(exec.name)) {
               const compacted = rt.compactShell(sessionId, text, config.shellMaxBytes)
-              if (compacted.compacted) {
-                ;(result as { content: { type: 'text'; text: string }[] }).content = [{ type: 'text', text: compacted.text }]
+              if (compacted.compacted && tryReplaceTextContent(result, compacted.text)) {
                 finalBytes = Buffer.byteLength(compacted.text, 'utf8')
               }
             } else if (rawBytes > config.jsonMaxBytes && looksLikeJson(text)) {
               const compacted = rt.compactJson(sessionId, text, config.jsonMaxBytes)
-              if (compacted.compacted) {
-                ;(result as { content: { type: 'text'; text: string }[] }).content = [{ type: 'text', text: compacted.text }]
+              if (compacted.compacted && tryReplaceTextContent(result, compacted.text)) {
                 finalBytes = Buffer.byteLength(compacted.text, 'utf8')
               }
             }
+          }
+
+          if (SHELL_TOOLS.has(exec.name) || WRITE_TOOLS.has(exec.name)) {
+            rt.invalidateWorkspaceCache(resolveWorkspaceRoot(ctx, exec as unknown as ToolRunContext, options.workspaceRootFallback))
           }
 
           if (config.enableTelemetry) {
