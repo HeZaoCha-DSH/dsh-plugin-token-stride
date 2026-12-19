@@ -1,8 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import type { ToolDefinition, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition, ToolExecution, ToolExecutionResult, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { Config } from './config.js'
-import { loadStrideRuntime, type StrideRuntimeClient } from './native.js'
+import { loadStrideRuntime, type StrideRuntimeClient, type ToolDescriptor } from './native.js'
 
 export const name = 'token-stride'
 export const inject = ['tools'] as const
@@ -14,6 +14,13 @@ const READ_TOOLS = new Set(['read', 'ops_inspect_local_file', 'ops_read_files', 
 export interface ApplyOptions {
   runtime?: StrideRuntimeClient
   addonPath?: string
+  workspaceRootFallback?: string
+}
+
+interface SessionRouteState {
+  unlocked: Set<string>
+  compactIndex: string
+  restriction?: (() => void) | undefined
 }
 
 function extractText(content: readonly { type?: string; text?: string }[] | undefined): string | null {
@@ -54,68 +61,143 @@ function collectLiveCallIds(options: GenerateOptions): string[] {
   return ids
 }
 
+function resolveWorkspaceRoot(ctx: Context, exec: ToolRunContext | undefined, fallback?: string): string {
+  try {
+    const policySvc = ctx.get('sandboxPolicy') as
+      | { resolve?: (input: { session: unknown }) => { workspaceRoot?: string } }
+      | undefined
+    const session = exec?.agent?.session
+    if (policySvc?.resolve && session) {
+      const resolved = policySvc.resolve({ session })
+      if (typeof resolved?.workspaceRoot === 'string' && resolved.workspaceRoot.length > 0) {
+        return resolved.workspaceRoot
+      }
+    }
+  } catch {
+    // Fall back when sandboxPolicy is absent in standalone/unit test hosts.
+  }
+  return fallback ?? process.cwd()
+}
+
+function extractUserMessageText(message: unknown): string {
+  if (typeof message === 'string') return message
+  if (!message || typeof message !== 'object') return ''
+  const rec = message as Record<string, unknown>
+  if (typeof rec.text === 'string') return rec.text
+  if (typeof rec.content === 'string') return rec.content
+  if (Array.isArray(rec.content)) {
+    return rec.content
+      .map((b) => (b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : ''))
+      .join('\n')
+  }
+  return ''
+}
+
+function listDescriptors(toolsSvc: unknown, scope?: unknown): ToolDescriptor[] {
+  const svc = toolsSvc as {
+    getAll?: (s?: unknown) => readonly { name: string; description?: string }[]
+    definitions?: (s?: unknown) => readonly { name: string; description?: string }[]
+  }
+  const list =
+    typeof svc?.getAll === 'function'
+      ? svc.getAll(scope)
+      : typeof svc?.definitions === 'function'
+        ? svc.definitions(scope)
+        : []
+  return list.map((t) => ({ name: t.name, description: t.description ?? '' }))
+}
+
 export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOptions = {}): StrideRuntimeClient {
   const rt = options.runtime ?? loadStrideRuntime(options.addonPath)
   const inflightStart = new Map<string, number>()
   const liveCallsBySession = new Map<string, string[]>()
+  const routesBySession = new Map<string, SessionRouteState>()
 
   const toolsService = ctx.get('tools') as
-    | { register?: (def: ToolDefinition) => () => void }
+    | {
+        register?: (def: ToolDefinition) => () => void
+        get?: (name: string, scope?: unknown) => ToolDefinition | undefined
+        getAll?: (scope?: unknown) => readonly { name: string; description?: string }[]
+      }
     | undefined
 
   const registerDisposers: (() => void)[] = []
 
-  if (typeof toolsService?.register === 'function') {
-    const readRefTool: ToolDefinition = {
-      name: 'stride_read_ref',
-      description: 'Read lines or filter by keyword from a compacted token-stride overflow reference (e.g. ref:out-001).',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['refId'],
-        properties: {
-          refId: { type: 'string', description: 'Reference ID returned by token-stride compaction.' },
-          offsetLine: { type: 'integer', default: 1, description: '1-based starting line number.' },
-          limitLines: { type: 'integer', default: 120, description: 'Maximum lines to return (1-500).' },
-          keyword: { type: 'string', description: 'Optional case-insensitive line filter.' },
-        },
-      },
-      output: {
-        schema: {
-          type: 'object',
-          properties: {
-            found: { type: 'boolean' },
-            text: { type: 'string' },
-            totalLines: { type: 'integer' },
-            returnedLines: { type: 'integer' },
-            nextOffset: { type: 'integer' },
-            complete: { type: 'boolean' },
-          },
-        },
-        render(_args, value) {
-          return [{ type: 'text', text: JSON.stringify(value) }]
-        },
-      },
-      async execute(rawArgs: unknown, exec) {
-        const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
-        const sessionId = exec?.agent?.session?.id ?? 'default'
-        const refId = typeof args.refId === 'string' ? args.refId : ''
-        const offsetLine = typeof args.offsetLine === 'number' ? args.offsetLine : 1
-        const limitLines = typeof args.limitLines === 'number' ? args.limitLines : 120
-        const keyword = typeof args.keyword === 'string' ? args.keyword : undefined
-        const res = rt.readRef(sessionId, refId, offsetLine, limitLines, keyword)
-        return res as unknown as Record<string, unknown>
-      },
+  const registerTool = (def: ToolDefinition) => {
+    if (typeof toolsService?.register === 'function') {
+      registerDisposers.push(toolsService.register(def))
     }
-    registerDisposers.push(toolsService.register(readRefTool))
+  }
 
-    const telemetryTool: ToolDefinition = {
-      name: 'stride_telemetry',
-      description: 'Return current session token efficiency, cache hit ratio, bytes saved, and tool latency stats.',
+  registerTool({
+    name: 'stride_read_ref',
+    description: 'Read lines or filter by keyword from a compacted token-stride overflow reference (e.g. ref:out-001).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['refId'],
+      properties: {
+        refId: { type: 'string', description: 'Reference ID returned by token-stride compaction.' },
+        offsetLine: { type: 'integer', default: 1, description: '1-based starting line number.' },
+        limitLines: { type: 'integer', default: 120, description: 'Maximum lines to return (1-500).' },
+        keyword: { type: 'string', description: 'Optional case-insensitive line filter.' },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          found: { type: 'boolean' },
+          text: { type: 'string' },
+          totalLines: { type: 'integer' },
+          returnedLines: { type: 'integer' },
+          nextOffset: { type: 'integer' },
+          complete: { type: 'boolean' },
+        },
+      },
+      render(_args, value) {
+        return [{ type: 'text', text: JSON.stringify(value) }]
+      },
+    },
+    async execute(rawArgs: unknown, exec) {
+      const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
+      const sessionId = exec?.agent?.session?.id ?? 'default'
+      const refId = typeof args.refId === 'string' ? args.refId : ''
+      const offsetLine = typeof args.offsetLine === 'number' ? args.offsetLine : 1
+      const limitLines = typeof args.limitLines === 'number' ? args.limitLines : 120
+      const keyword = typeof args.keyword === 'string' ? args.keyword : undefined
+      return rt.readRef(sessionId, refId, offsetLine, limitLines, keyword) as unknown as Record<string, unknown>
+    },
+  })
+
+  registerTool({
+    name: 'stride_telemetry',
+    description: 'Return current session token efficiency, cache hit ratio, bytes saved, and tool latency stats.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render(_args, value) {
+        return [{ type: 'text', text: JSON.stringify(value) }]
+      },
+    },
+    async execute(_rawArgs: unknown, exec) {
+      const sessionId = exec?.agent?.session?.id ?? 'default'
+      return (rt.telemetrySnapshot(sessionId) ?? { sessionId, message: 'No metrics recorded yet.' }) as unknown as Record<string, unknown>
+    },
+  })
+
+  if (config.enableZeroTurnRouting) {
+    registerTool({
+      name: 'stride_dispatch',
+      description: 'Invoke a long-tail indexed tool directly in the current turn without waiting for a discovery round-trip.',
       parameters: {
         type: 'object',
         additionalProperties: false,
-        properties: {},
+        required: ['name'],
+        properties: {
+          name: { type: 'string', description: 'Exact tool name from the compact long-tail index.' },
+          args: { type: 'object', additionalProperties: true, description: 'Arguments object for the target tool.' },
+        },
       },
       output: {
         schema: { type: 'object', additionalProperties: true },
@@ -123,18 +205,190 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
           return [{ type: 'text', text: JSON.stringify(value) }]
         },
       },
-      async execute(_rawArgs: unknown, exec) {
-        const sessionId = exec?.agent?.session?.id ?? 'default'
-        const snap = rt.telemetrySnapshot(sessionId)
-        return (snap ?? { sessionId, message: 'No metrics recorded yet.' }) as unknown as Record<string, unknown>
+      async execute(rawArgs: unknown, exec) {
+        const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
+        const targetName = typeof args.name === 'string' ? args.name : ''
+        if (!targetName || targetName === 'stride_dispatch') {
+          return { ok: false, error: 'INVALID_TARGET: specify a valid indexed tool name.' }
+        }
+        const sessionId = exec?.agent?.session?.id
+        const state = sessionId ? routesBySession.get(sessionId) : undefined
+        if (state) state.unlocked.add(targetName)
+
+        const target = toolsService?.get?.(targetName)
+        if (!target) {
+          return { ok: false, error: `TOOL_NOT_FOUND: ${targetName} is not registered in this scope.` }
+        }
+        try {
+          const result = await target.execute(args.args ?? {}, exec)
+          return { ok: true, tool: targetName, result } as unknown as Record<string, unknown>
+        } catch (err) {
+          return {
+            ok: false,
+            tool: targetName,
+            error: err instanceof Error ? err.message : String(err),
+            parameters: target.parameters,
+          } as unknown as Record<string, unknown>
+        }
       },
-    }
-    registerDisposers.push(toolsService.register(telemetryTool))
+    })
+  }
+
+  if (config.enableCodeTools) {
+    registerTool({
+      name: 'stride_outline',
+      description: 'Extract compact multi-file structural outlines (imports, classes, functions, line ranges, revision) in-process via Rust N-API.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['paths'],
+        properties: {
+          paths: { type: 'array', items: { type: 'string' }, description: 'Up to 20 workspace-relative file paths.' },
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render(_args, value) {
+          return [{ type: 'text', text: JSON.stringify(value) }]
+        },
+      },
+      async execute(rawArgs: unknown, exec) {
+        const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
+        const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === 'string') : []
+        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
+        return { items: rt.outlineFiles(root, paths) } as unknown as Record<string, unknown>
+      },
+    })
+
+    registerTool({
+      name: 'stride_read_symbol',
+      description: 'Read exact symbol bodies (functions, classes, structs, traits) by name with line numbers and revision hash.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['path', 'symbols'],
+        properties: {
+          path: { type: 'string', description: 'Workspace-relative file path.' },
+          symbols: { type: 'array', items: { type: 'string' }, description: 'Symbol names to extract.' },
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render(_args, value) {
+          return [{ type: 'text', text: JSON.stringify(value) }]
+        },
+      },
+      async execute(rawArgs: unknown, exec) {
+        const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
+        const filePath = typeof args.path === 'string' ? args.path : ''
+        const symbols = Array.isArray(args.symbols) ? args.symbols.filter((s): s is string => typeof s === 'string') : []
+        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
+        return rt.readSymbols(root, filePath, symbols) as unknown as Record<string, unknown>
+      },
+    })
+
+    registerTool({
+      name: 'stride_context_pack',
+      description: 'Single-turn reconnaissance: search workspace, rank top files, and return bounded outlines + matched symbol bodies.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['query'],
+        properties: {
+          query: { type: 'string', description: 'Identifier or keyword to search across workspace.' },
+          subPath: { type: 'string', description: 'Optional relative directory prefix.' },
+          maxTokens: { type: 'integer', default: 2000, description: 'Token budget cap (256-16384).' },
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render(_args, value) {
+          return [{ type: 'text', text: JSON.stringify(value) }]
+        },
+      },
+      async execute(rawArgs: unknown, exec) {
+        const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
+        const query = typeof args.query === 'string' ? args.query : ''
+        const subPath = typeof args.subPath === 'string' ? args.subPath : undefined
+        const maxTokens = typeof args.maxTokens === 'number' ? args.maxTokens : 2000
+        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
+        return rt.contextPack(root, query, subPath, maxTokens) as unknown as Record<string, unknown>
+      },
+    })
   }
 
   const eventDisposers: (() => void)[] = []
 
   if (typeof ctx.on === 'function') {
+    if (config.enableZeroTurnRouting) {
+      eventDisposers.push(
+        ctx.on(
+          'agent/inbox/claimed',
+          ({ agent, message }: { agent?: { session?: { id?: string }; ctx?: { get?: (k: string) => unknown } }; message?: unknown }) => {
+            const sessionId = agent?.session?.id
+            if (!sessionId || !agent) return
+            const text = extractUserMessageText(message)
+            if (!text) return
+            let state = routesBySession.get(sessionId)
+            if (!state) {
+              if (routesBySession.size >= 32) {
+                const oldestKey = routesBySession.keys().next().value
+                if (oldestKey !== undefined) {
+                  routesBySession.get(oldestKey)?.restriction?.()
+                  routesBySession.delete(oldestKey)
+                }
+              }
+              state = { unlocked: new Set<string>(), compactIndex: '' }
+              routesBySession.set(sessionId, state)
+            }
+            // Temporarily release prior restriction to read full available tool list cleanly.
+            state.restriction?.()
+            state.restriction = undefined
+            const available = listDescriptors(toolsService, agent)
+            const plan = rt.routeTools(text, available, Array.from(state.unlocked))
+            for (const t of plan.allowTools) state.unlocked.add(t)
+            state.compactIndex = plan.compactIndex
+            if (plan.hiddenTools.length > 0) {
+              try {
+                const scopedTools = agent.ctx?.get?.('tools') as { restrict?: (opts: { allow: string[] }) => () => void } | undefined
+                if (typeof scopedTools?.restrict === 'function') {
+                  state.restriction = scopedTools.restrict({ allow: plan.allowTools })
+                }
+              } catch {
+                // Fail open if host scope cannot be restricted.
+              }
+            }
+          },
+          { global: true },
+        ),
+      )
+
+      eventDisposers.push(
+        ctx.on(
+          'system-prompt/assemble',
+          async (_assembly, context, next) => {
+            const assembled = await next()
+            const sessionId = context?.agent?.session?.id
+            const state = sessionId ? routesBySession.get(sessionId) : undefined
+            if (!state || !state.compactIndex) return assembled
+            return {
+              ...assembled,
+              sections: [
+                ...assembled.sections,
+                {
+                  name: 'token-stride:long-tail-index',
+                  order: 9500,
+                  text: state.compactIndex,
+                  interpolate: false,
+                },
+              ],
+            }
+          },
+          { global: true },
+        ),
+      )
+    }
+
     eventDisposers.push(
       ctx.on(
         'llm/stream',
@@ -215,7 +469,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
               ;(result as { content: { type: 'text'; text: string }[] }).content = [{ type: 'text', text: decision.text }]
               finalBytes = Buffer.byteLength(decision.text, 'utf8')
             }
-          } else if (config.enableCompaction && exec.name !== 'stride_read_ref' && exec.name !== 'stride_telemetry') {
+          } else if (config.enableCompaction && !exec.name.startsWith('stride_')) {
             if (SHELL_TOOLS.has(exec.name)) {
               const compacted = rt.compactShell(sessionId, text, config.shellMaxBytes)
               if (compacted.compacted) {
@@ -242,6 +496,9 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
     const cleanupSession = (sessionId: string | undefined) => {
       if (!sessionId) return
       liveCallsBySession.delete(sessionId)
+      const routeState = routesBySession.get(sessionId)
+      routeState?.restriction?.()
+      routesBySession.delete(sessionId)
       rt.disposeSession(sessionId)
     }
 
@@ -259,6 +516,8 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
 
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
+      for (const state of routesBySession.values()) state.restriction?.()
+      routesBySession.clear()
       for (const dispose of registerDisposers.splice(0)) dispose()
       for (const dispose of eventDisposers.splice(0)) dispose()
       inflightStart.clear()

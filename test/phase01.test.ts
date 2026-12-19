@@ -100,7 +100,19 @@ describe('Phase 0 & Phase 1: Native N-API Runtime & Cordis Shell', () => {
     }
 
     const rt = makeRuntime()
-    applyWithRuntime(fakeCtx as never, Config({ enableTelemetry: true, enableCompaction: true, enableReadDedup: true, shellMaxBytes: 4096, jsonMaxBytes: 4096 }), { runtime: rt })
+    applyWithRuntime(
+      fakeCtx as never,
+      Config({
+        enableTelemetry: true,
+        enableCompaction: true,
+        enableReadDedup: true,
+        enableZeroTurnRouting: false,
+        enableCodeTools: false,
+        shellMaxBytes: 4096,
+        jsonMaxBytes: 4096,
+      }),
+      { runtime: rt },
+    )
     expect(registeredTools.has('stride_read_ref')).toBe(true)
     expect(registeredTools.has('stride_telemetry')).toBe(true)
 

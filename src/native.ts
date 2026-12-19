@@ -56,6 +56,76 @@ export interface DedupDecision {
   bytesSaved: number
 }
 
+export interface ToolDescriptor {
+  name: string
+  description: string
+}
+
+export interface RoutePlan {
+  intents: string[]
+  allowTools: string[]
+  hiddenTools: string[]
+  compactIndex: string
+}
+
+export interface IndexedFile {
+  relPath: string
+  bytes: number
+  modifiedMs: number
+}
+
+export interface SearchHit {
+  path: string
+  line: number
+  text: string
+}
+
+export interface SymbolEntry {
+  kind: string
+  name: string
+  signature: string
+  startLine: number
+  endLine: number
+}
+
+export interface FileOutline {
+  path: string
+  language: string
+  lineCount: number
+  revision: string
+  imports: string[]
+  symbols: SymbolEntry[]
+}
+
+export interface SymbolBody {
+  name: string
+  kind: string
+  startLine: number
+  endLine: number
+  code: string
+}
+
+export interface SymbolReadResult {
+  path: string
+  revision: string
+  found: SymbolBody[]
+  missing: string[]
+}
+
+export interface ContextPackResult {
+  query: string
+  totalHits: number
+  files: {
+    path: string
+    revision: string
+    matchLines: number[]
+    outline: string[]
+    snippets: SymbolBody[]
+  }[]
+  estimatedTokens: number
+  truncated: boolean
+}
+
 export interface RawStrideRuntime {
   abiVersion(): number
   recordLlmStep(sessionId: string, inputTokens: number, cachedTokens: number, outputTokens: number, durationMs: number): void
@@ -65,6 +135,12 @@ export interface RawStrideRuntime {
   compactJsonPayload(sessionId: string, raw: string, maxBytes: number): string
   readRefJson(sessionId: string, refId: string, offsetLine: number, limitLines: number, keyword?: string): string
   dedupReadJson(sessionId: string, key: string, callId: string, content: string, liveCallIds: string[]): string
+  routeToolsJson(userMessage: string, availableToolsJson: string, alreadyUnlocked: string[]): string
+  scanWorkspaceJson(workspaceRoot: string, forceRefresh: boolean): string
+  searchWorkspaceJson(workspaceRoot: string, query: string, subPath: string | null | undefined, maxHits: number): string
+  outlineFilesJson(workspaceRoot: string, paths: string[]): string
+  readSymbolsJson(workspaceRoot: string, path: string, symbols: string[]): string
+  contextPackJson(workspaceRoot: string, query: string, subPath: string | null | undefined, maxTokens: number): string
   disposeSession(sessionId: string): void
   dispose(): void
 }
@@ -112,19 +188,43 @@ export class StrideRuntimeClient {
   }
 
   compactShell(sessionId: string, raw: string, maxBytes: number): CompactResult {
-    return JSON.parse(this.raw.compactShellJson(sessionId, raw, maxBytes)) as CompactResult
+    return JSON.parse(this.raw.compactShellJson(sessionId, raw, clampU32(maxBytes))) as CompactResult
   }
 
   compactJson(sessionId: string, raw: string, maxBytes: number): CompactResult {
-    return JSON.parse(this.raw.compactJsonPayload(sessionId, raw, maxBytes)) as CompactResult
+    return JSON.parse(this.raw.compactJsonPayload(sessionId, raw, clampU32(maxBytes))) as CompactResult
   }
 
   readRef(sessionId: string, refId: string, offsetLine = 1, limitLines = 120, keyword?: string): RefReadResult {
-    return JSON.parse(this.raw.readRefJson(sessionId, refId, offsetLine, limitLines, keyword)) as RefReadResult
+    return JSON.parse(this.raw.readRefJson(sessionId, refId, clampU32(offsetLine), clampU32(limitLines), keyword)) as RefReadResult
   }
 
   dedupRead(sessionId: string, key: string, callId: string, content: string, liveCallIds: string[]): DedupDecision {
     return JSON.parse(this.raw.dedupReadJson(sessionId, key, callId, content, liveCallIds)) as DedupDecision
+  }
+
+  routeTools(userMessage: string, available: ToolDescriptor[], alreadyUnlocked: string[]): RoutePlan {
+    return JSON.parse(this.raw.routeToolsJson(userMessage, JSON.stringify(available), alreadyUnlocked)) as RoutePlan
+  }
+
+  scanWorkspace(workspaceRoot: string, forceRefresh = false): IndexedFile[] {
+    return JSON.parse(this.raw.scanWorkspaceJson(workspaceRoot, forceRefresh)) as IndexedFile[]
+  }
+
+  searchWorkspace(workspaceRoot: string, query: string, subPath?: string, maxHits = 60): SearchHit[] {
+    return JSON.parse(this.raw.searchWorkspaceJson(workspaceRoot, query, subPath ?? null, clampU32(maxHits))) as SearchHit[]
+  }
+
+  outlineFiles(workspaceRoot: string, paths: string[]): { ok: boolean; outline?: FileOutline; path?: string; error?: string }[] {
+    return JSON.parse(this.raw.outlineFilesJson(workspaceRoot, paths)) as { ok: boolean; outline?: FileOutline; path?: string; error?: string }[]
+  }
+
+  readSymbols(workspaceRoot: string, path: string, symbols: string[]): SymbolReadResult {
+    return JSON.parse(this.raw.readSymbolsJson(workspaceRoot, path, symbols)) as SymbolReadResult
+  }
+
+  contextPack(workspaceRoot: string, query: string, subPath?: string, maxTokens = 2000): ContextPackResult {
+    return JSON.parse(this.raw.contextPackJson(workspaceRoot, query, subPath ?? null, clampU32(maxTokens))) as ContextPackResult
   }
 
   disposeSession(sessionId: string): void {

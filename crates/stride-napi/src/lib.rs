@@ -1,15 +1,20 @@
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::Mutex;
+use stride_core::ast::{build_context_pack, extract_outline, read_symbols};
 use stride_core::compact::{RefStore, compact_json_output, compact_shell_output};
 use stride_core::dedup::ReadDedupStore;
+use stride_core::index::{WorkspaceIndexCache, read_safe_utf8, search_files};
+use stride_core::router::{ToolDescriptor, route_tools};
 use stride_core::telemetry::TelemetryStore;
 
 struct InnerState {
     telemetry: TelemetryStore,
     refs: RefStore,
     dedup: ReadDedupStore,
+    index_cache: WorkspaceIndexCache,
     disposed: bool,
 }
 
@@ -19,6 +24,7 @@ impl InnerState {
             telemetry: TelemetryStore::new(),
             refs: RefStore::new(),
             dedup: ReadDedupStore::new(),
+            index_cache: WorkspaceIndexCache::new(),
             disposed: false,
         }
     }
@@ -56,7 +62,7 @@ impl StrideRuntime {
 
     #[napi]
     pub fn abi_version(&self) -> u32 {
-        1
+        2
     }
 
     #[napi]
@@ -216,6 +222,127 @@ impl StrideRuntime {
     }
 
     #[napi]
+    pub fn route_tools_json(
+        &self,
+        user_message: String,
+        available_tools_json: String,
+        already_unlocked: Vec<String>,
+    ) -> Result<String> {
+        guard_ffi(|| {
+            let available: Vec<ToolDescriptor> = serde_json::from_str(&available_tools_json)
+                .map_err(|e| Error::from_reason(format!("invalid available_tools_json: {e}")))?;
+            let plan = route_tools(&user_message, &available, &already_unlocked);
+            to_json(&plan)
+        })
+    }
+
+    #[napi]
+    pub fn scan_workspace_json(
+        &self,
+        workspace_root: String,
+        force_refresh: bool,
+    ) -> Result<String> {
+        guard_ffi(|| {
+            let mut inner = self
+                .state
+                .lock()
+                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
+            let files = inner
+                .index_cache
+                .scan(Path::new(&workspace_root), force_refresh)
+                .map_err(Error::from_reason)?;
+            to_json(&files)
+        })
+    }
+
+    #[napi]
+    pub fn search_workspace_json(
+        &self,
+        workspace_root: String,
+        query: String,
+        sub_path: Option<String>,
+        max_hits: u32,
+    ) -> Result<String> {
+        guard_ffi(|| {
+            let mut inner = self
+                .state
+                .lock()
+                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
+            let hits = search_files(
+                &mut inner.index_cache,
+                Path::new(&workspace_root),
+                &query,
+                sub_path.as_deref(),
+                max_hits as usize,
+            )
+            .map_err(Error::from_reason)?;
+            to_json(&hits)
+        })
+    }
+
+    #[napi]
+    pub fn outline_files_json(&self, workspace_root: String, paths: Vec<String>) -> Result<String> {
+        guard_ffi(|| {
+            let root = Path::new(&workspace_root);
+            let mut results = Vec::with_capacity(paths.len().min(20));
+            for p in paths.into_iter().take(20) {
+                match read_safe_utf8(root, &p) {
+                    Ok((rel, content)) => results.push(serde_json::json!({
+                        "ok": true,
+                        "outline": extract_outline(&rel, &content),
+                    })),
+                    Err(err) => results.push(serde_json::json!({
+                        "ok": false,
+                        "path": p,
+                        "error": err,
+                    })),
+                }
+            }
+            to_json(&results)
+        })
+    }
+
+    #[napi]
+    pub fn read_symbols_json(
+        &self,
+        workspace_root: String,
+        path: String,
+        symbols: Vec<String>,
+    ) -> Result<String> {
+        guard_ffi(|| {
+            let (rel, content) =
+                read_safe_utf8(Path::new(&workspace_root), &path).map_err(Error::from_reason)?;
+            let res = read_symbols(&rel, &content, &symbols);
+            to_json(&res)
+        })
+    }
+
+    #[napi]
+    pub fn context_pack_json(
+        &self,
+        workspace_root: String,
+        query: String,
+        sub_path: Option<String>,
+        max_tokens: u32,
+    ) -> Result<String> {
+        guard_ffi(|| {
+            let mut inner = self
+                .state
+                .lock()
+                .map_err(|_| Error::from_reason("stride state mutex poisoned"))?;
+            let res = build_context_pack(
+                &mut inner.index_cache,
+                Path::new(&workspace_root),
+                &query,
+                sub_path.as_deref(),
+                max_tokens as usize,
+            )
+            .map_err(Error::from_reason)?;
+            to_json(&res)
+        })
+    }
+
+    #[napi]
     pub fn dispose_session(&self, session_id: String) -> Result<()> {
         guard_ffi(|| {
             let mut inner = self
@@ -240,6 +367,7 @@ impl StrideRuntime {
             inner.telemetry = TelemetryStore::new();
             inner.refs = RefStore::new();
             inner.dedup = ReadDedupStore::new();
+            inner.index_cache.clear();
             Ok(())
         })
     }

@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
+pub mod ast;
 pub mod compact;
 pub mod dedup;
+pub mod index;
+pub mod router;
 pub mod telemetry;
 
 /// Fast non-cryptographic 64-bit FNV-1a hash for content fingerprinting and revision tags.
