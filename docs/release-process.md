@@ -70,8 +70,8 @@ pnpm test:dsh-e2e
 - **`tag_push` (`v*`)**：
   1. 校验 tag 与 `package.json` 版本一致；
   2. 重跑全部 Rust / TS / 文档 / 基准 / 打包门禁；
-  3. 使用 `CNB_TOKEN` 发布到 **CNB npm 制品库**；
-  4. 通过 `imports` 加载组织秘钥文件 `npm.yml` 中的 `NPM_TOKEN`，发布到全球 **`https://registry.npmjs.org/`**（临时 `mktemp` `.npmrc`，退出自动销毁）。
+  3. 使用 `CNB_TOKEN` 发布到镜像制品库；
+  4. 通过 CI 秘钥配置注入的 `NPM_TOKEN` 发布到全球 **`https://registry.npmjs.org/`**（临时 `mktemp` `.npmrc`，退出自动销毁）。
 
 ### 第 6 步：双端核验、Issue 回填与宿主机清理
 1. 确认 CNB `push` 与 `tag_push` 流水线全部为 `SUCCESS`。
@@ -88,7 +88,7 @@ pnpm test:dsh-e2e
 
 - [ ] 已有对应 CNB Issue（编号可追溯）
 - [ ] `package.json`、`Cargo.toml`、`Cargo.lock`、`CHANGELOG.md`、Git tag 版本四者一致
-- [ ] `pnpm docs:check` 与 `pnpm release:check` 均通过
+- [ ] `pnpm docs:check` 与 `pnpm release:check` 均通过（公开文档无私有地址/秘钥路径，`README.md`/`README.en.md` 无失效相对链接，`docs/` 未打入 npm 包）
 - [ ] `cargo fmt` / `clippy -D warnings` / `cargo test` / `typecheck` / `lint` / `vitest` / `bench` / `test:dsh-e2e` 均通过
 - [ ] 代码与配置文件中未出现任何明文 Token / 秘钥
 - [ ] CNB `tag_push` 流水线已完成 CNB npm 与全球 npmjs.org 双端发布

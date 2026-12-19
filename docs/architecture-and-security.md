@@ -96,7 +96,7 @@ flowchart LR
    - `tryReplaceTextContent` 检查 `Object.isFrozen(result)` 与 `Object.isFrozen(result.content)`，遇到不可变结果时安全跳过替换。
 7. **发布凭证安全**
    - `.cnb.yml` 通过临时 `mktemp` 文件写入 `_authToken` 并配合 `trap 'rm -f "$TMP_NPMRC"' EXIT` 即时销毁。
-   - `NPM_TOKEN` 由独立组织秘钥仓库 `npm.yml` 通过 `imports` 在发布 stage 临时注入，严禁写入源码或 Git 配置。
+   - `NPM_TOKEN` 由 CI 秘钥注入在发布 stage 临时提供，严禁写入源码或 Git 配置。
 
 ---
 
@@ -104,7 +104,7 @@ flowchart LR
 
 - **词法/花括号状态机 AST（非 tree-sitter CST）**：为保持 100% 纯 Rust 构建、零 C 编译器跨平台摩擦及 `< 1 ms` 解析延迟，`ast.rs` 使用支持跳过 `//`、`/* */`、`'...'`、`"`、`\` 转义与反引号模板字符串的词法状态机（支持 TS/JS、Rust、Python、Go、JSON）。对于极度复杂的宏或嵌套语法，行号边界可能不如完整 CST 精确。
 - **跨文件非 OS 级事务**：`stride_batch_edit` 对单文件通过“同目录临时文件 + `fs::rename`”原子替换，对多文件通过“全量内存预检”消除绝大多数中途失败；但若在阶段二提交中途遭遇操作系统级 I/O 失败或权限变更，已提交文件不会自动回滚，而是如实返回 `effectState: "partial"` 与 `receipts` 列表。
-- **发行包预置平台**：CNB SaaS 构建机当前仅编译并打包 `native/linux-x64/stride_core.node`；Windows/macOS 预置二进制暂未纳入自动构建，需用户在本地执行 `pnpm build:native`。
-- **仓库可见性**：当前 CNB 代码仓库与任务集为 Private；npm 全球发行包在 `https://www.npmjs.com/package/dsh-token-stride` 公开可安装。
+- **发行包预置平台**：自动构建环境当前仅编译并打包 `native/linux-x64/stride_core.node`；Windows/macOS 预置二进制暂未纳入自动构建，需用户在本地执行 `pnpm build:native`。
+- **仓库与包可见性**：源码仓库与 npm 发行包（`https://www.npmjs.com/package/dsh-token-stride`）均面向开源用户公开提供。
 
 返回 [中文首页](../README.md) · 查看 [工具参考](./tools.md) · 查看 [标准化发版 SOP](./release-process.md)

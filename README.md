@@ -1,51 +1,32 @@
 # dsh-token-stride
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![DSH Compatibility](https://img.shields.io/badge/dsh-%5E0.3.0--rc.2-008672.svg)](./package.json)
-[![Node](https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933.svg)](./package.json)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/LICENSE)
+[![DSH Compatibility](https://img.shields.io/badge/dsh-%5E0.3.0--rc.2-008672.svg)](https://www.npmjs.com/package/dsh-token-stride)
+[![Node](https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933.svg)](https://www.npmjs.com/package/dsh-token-stride)
 
-[English Documentation](./README.en.md) · [使用与配置指南](./docs/guide.md) · [工具参考](./docs/tools.md) · [架构与安全](./docs/architecture-and-security.md) · [发版规范 SOP](./docs/release-process.md) · [变更日志](./CHANGELOG.md)
+[English README](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/README.en.md) · [详细配置指南](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/docs/guide.md) · [工具契约详情](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/docs/tools.md) · [架构与安全](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/docs/architecture-and-security.md) · [变更日志](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/CHANGELOG.md)
 
 面向 **DeepSeek Harness (`^0.3.0-rc.2`)** 的进程内 **Rust + N-API** 插件：在不改变宿主协议与模型安全边界的前提下，通过输出无损压缩、跨工具增量去重、零回合意图路由、结构化代码情报以及带预检的原子批量编辑，显著降低 Token 消耗并减少工具往返回合。
 
-> [!IMPORTANT]
-> 当前 npm 发行包仅预置 **`linux-x64`** 原生动态库（`native/linux-x64/stride_core.node`）。Windows 与 macOS 用户请先按[本地源码构建](./docs/guide.md#windows--macos-本地构建)执行 `pnpm build:native`；若平台缺少对应 `.node` 文件，插件会明确报错并提示构建命令，不会静默降级。
-
----
-
-## 核心收益与基准数据
-
-以下数据由仓库内置可复现基准测试 `pnpm bench`（[bench/run.mjs](./bench/run.mjs)）在当前版本实测输出：
-
-| 场景 | 原始字节 | 处理后字节 | 节省比例 |
-| :--- | ---: | ---: | ---: |
-| `phase1-shell-test-compaction`（240 条测试通过 + 1 条失败） | 8,931 B | 330 B | **96.3%** |
-| `phase1-mcp-json-summary`（120 条 MCP JSON 载荷） | 54,741 B | 1,581 B | **97.1%** |
-| `phase1-read-dedup-unchanged`（重复读取未改动文件） | 8,929 B | 131 B | **98.5%** |
-| `phase1-read-dedup-small-edit-diff`（小幅修改后的增量 diff） | 8,933 B | 524 B | **94.1%** |
-| `phase2-zero-turn-routing-60-tools`（60 个工具零回合路由，按 600B/schema 估算） | 36,000 B | 6,889 B | **80.9%** |
-| `phase3-ast-outline-vs-full-read`（40 个函数的 TS 文件大纲 vs 全文） | 5,619 B | 2,822 B | **49.8%** |
-| **合计（6 项基准）** | **123,153 B** | **12,277 B** | **90.0%** |
-
-> 说明：基准脚本衡量的是**工具输出 / Schema 字节压缩率**，并不等同于真实业务会话中的计费 Token 降幅；实际节省比例取决于仓库规模、工具数量与宿主提示缓存命中率。
+> **平台支持说明**：当前 npm 发行包仅预置 **`linux-x64`** 原生动态库（`native/linux-x64/stride_core.node`）。Windows 与 macOS 用户请从公开源码仓库执行本地构建（见下文）；若当前平台缺少对应 `.node` 文件，插件会明确报错并提示构建命令，不会静默降级。
 
 ---
 
 ## 快速安装
 
-### 1. 全球 npmjs.org（推荐）
+### 环境要求
+
+- DeepSeek Harness：`^0.3.0-rc.2`（已在 `0.3.0-rc.4` 完成真实集成与 CLI 端到端验证）
+- Node.js：`^22.19.0 || >=24.0.0`
+- 本地源码构建额外需要：Rust `>=1.88`（`edition = "2024"`）与 pnpm
+
+### 从 npmjs.org 安装（推荐，Linux x64 开箱即用）
 
 ```sh
 dsh plugin --profile <name> add dsh-token-stride
 ```
 
-### 2. CNB 内部 npm 制品库（镜像 / 内网）
-
-```sh
-dsh plugin --profile <name> add dsh-token-stride --registry=https://npm.cnb.cool/he.zaocha/Harness-Agent/Plugins/plugins/-/packages/
-```
-
-### 3. 本地源码构建（Windows / macOS 或二次开发）
+### Windows / macOS 本地源码构建
 
 ```sh
 git clone https://cnb.cool/he.zaocha/Harness-Agent/token-stride.git
@@ -55,43 +36,24 @@ pnpm build
 dsh plugin --profile <name> add .
 ```
 
-### 升级与卸载
+### 升级、卸载与验证
 
 ```sh
-# 升级到最新版本
+# 升级到最新正式版
 dsh plugin --profile <name> add dsh-token-stride@latest
 
 # 卸载插件
 dsh plugin --profile <name> remove dsh-token-stride
 
-# 验证宿主已加载配置（以隔离测试为准）
+# 验证宿主已加载插件配置
 dsh --profile <name> --dump-config
 ```
 
-Desktop / Web / TUI 差异与 Windows/macOS 原生模块说明见 [docs/guide.md](./docs/guide.md)。
-
 ---
 
-## 注册工具速查（8 个）
+## 配置项（全部 7 项）
 
-| 工具名 | 开关控制 | 作用 |
-| :--- | :--- | :--- |
-| `stride_read_ref` | 始终注册 | 分页或按关键词回读压缩后的溢出引用（如 `ref:out-001`） |
-| `stride_telemetry` | 始终注册 | 查看当前会话的 Token、缓存命中率、节省字节与工具延迟排行 |
-| `stride_dispatch` | `enableZeroTurnRouting` | 在当前回合直接调用长尾索引中被隐藏的工具（受白名单保护） |
-| `stride_outline` | `enableCodeTools` | 并发提取最多 20 个文件的导入、类/函数签名、行号范围与内容版本 hash |
-| `stride_read_symbol` | `enableCodeTools` | 按符号名精确读取函数/类/结构体源码及行号 |
-| `stride_context_pack` | `enableCodeTools` | 单回合侦察：关键词检索 + 排序 Top 文件 + 受预算约束的大纲与片段 |
-| `stride_batch_read` | `enableCodeTools` | 单回合批量读取最多 32 个文件（符号或行范围），支持预算截断与路径纠错建议 |
-| `stride_batch_edit` | `enableCodeTools` | 先全量预检再原子提交最多 64 处精确替换，支持 `expectedRevision` CAS 与诚实 `effectState` |
-
-详细参数 Schema、返回结构、错误码及示例见 [docs/tools.md](./docs/tools.md)。
-
----
-
-## 配置项速查（7 项）
-
-所有配置项定义在 [src/config.ts](./src/config.ts)：
+可在 DSH Profile 配置的 `token-stride` 节点下按需覆盖：
 
 | 配置键 | 类型与范围 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -100,30 +62,99 @@ Desktop / Web / TUI 差异与 Windows/macOS 原生模块说明见 [docs/guide.md
 | `enableReadDedup` | `boolean` | `true` | 重复读取未改动文件时返回占位提示；小幅修改时返回增量 diff |
 | `enableZeroTurnRouting` | `boolean` | `true` | 按用户意图回合内挂载工具，并将长尾工具折叠为紧凑单行索引 |
 | `enableCodeTools` | `boolean` | `true` | 注册进程内 Rust N-API 代码大纲、符号读取、上下文打包与批量读写工具 |
-| `shellMaxBytes` | `integer` (`512`–`65536`) | `4096` | 触发 Shell 输出压缩的字节阈值 |
-| `jsonMaxBytes` | `integer` (`512`–`65536`) | `4096` | 触发 JSON MCP 输出摘要的字节阈值 |
+| `shellMaxBytes` | `integer` (`512`–`65536`) | `4096` | 触发 Shell 输出压缩的 UTF-8 字节阈值 |
+| `jsonMaxBytes` | `integer` (`512`–`65536`) | `4096` | 触发 JSON MCP 输出摘要的 UTF-8 字节阈值 |
+
+### 推荐配置示例
+
+```yaml
+token-stride:
+  enableTelemetry: true
+  enableCompaction: true
+  enableReadDedup: true
+  enableZeroTurnRouting: true
+  enableCodeTools: true
+  shellMaxBytes: 4096
+  jsonMaxBytes: 4096
+```
 
 ---
 
-## 文档导航
+## 注册工具（全部 8 个）
 
-- **[README.en.md](./README.en.md)**：英文主文档（面向 npmjs.org 全球用户）。
-- **[docs/guide.md](./docs/guide.md)**：安装、升级/卸载、7 项配置详解、推荐配置档与常见问题排查。
-- **[docs/tools.md](./docs/tools.md)**：8 个 `stride_*` 工具完整契约、错误码与 `effectState` 语义。
-- **[docs/architecture-and-security.md](./docs/architecture-and-security.md)**：Mermaid 架构图、资源/内存上限、安全防护机制与已知能力边界。
-- **[docs/release-process.md](./docs/release-process.md)**：强制 6 步标准化发版 SOP（**严禁无流程随意发布**）。
-- **[CHANGELOG.md](./CHANGELOG.md)**：自 `v0.1.0` 至当前版本的完整变更历史与 CNB Issue 溯源。
+所有磁盘型工具均通过 N-API ABI v5 的 libuv `AsyncTask` 在后台线程池执行，避免阻塞 Node.js 事件循环与 DSH SSE 流式输出。
+
+| 工具名 | 开关控制 | 核心参数 | 作用与返回值说明 |
+| :--- | :--- | :--- | :--- |
+| `stride_read_ref` | 始终注册 | `refId`, `offsetLine?` (`1`), `limitLines?` (`120`), `keyword?` | 分页或按关键词回读被压缩保存的溢出引用（如 `ref:out-001`） |
+| `stride_telemetry` | 始终注册 | 无 (`{}`) | 返回会话 Token、缓存命中率、节省字节与 Top-5 工具耗时/字节统计 |
+| `stride_dispatch` | `enableZeroTurnRouting` | `name`, `args?` | 回合内直接调用当前会话长尾索引中隐藏的工具（受白名单保护） |
+| `stride_outline` | `enableCodeTools` | `paths`（最多 20 个相对路径） | 提取导入、类/函数签名、起止行号与内容版本 hash（`revision`） |
+| `stride_read_symbol` | `enableCodeTools` | `path`, `symbols` | 按符号名精确读取函数/类/结构体/`impl<T>` 代码块及行号 |
+| `stride_context_pack` | `enableCodeTools` | `query`, `subPath?`, `maxTokens?` (`2000`, `256`–`16384`) | 单回合侦察：关键词检索、排序 Top-6 文件并返回预算内大纲与片段 |
+| `stride_batch_read` | `enableCodeTools` | `items`（最多 32 项）, `maxTotalBytes?` (`65536`, `1024`–`262144`) | 单回合批量读取（符号或行范围），支持预算截断与近似路径纠错建议 |
+| `stride_batch_edit` | `enableCodeTools` | `edits`（`1`–`64` 条 `{ path, oldText, newText, expectedRevision? }`） | 先全量预检再以同目录临时文件 + `fs::rename` 原子提交，返回 `effectState` 与 `receipts` |
+
+### `stride_batch_edit` 的 `effectState` 语义
+
+- **`"none"`**：预检失败或首个文件提交前失败，**未修改任何文件**；可按 `errorCode` / `recoveryHint` / `suggestions` 修正后重试。
+- **`"partial"`**：多文件提交阶段中途失败；**务必核对 `receipts`**，列表中文件已落盘，切勿盲目整批重试。
+- **`"committed"`**：全部文件已原子提交成功。
+
+### 常见错误码
+
+| 错误码 | 含义 |
+| :--- | :--- |
+| `POLICY_DENIED` | 只读沙箱策略拒绝写入、路径逃逸工作区根目录，或检测到 symlink 组件 |
+| `CREDENTIAL_DENIED` | 命中凭证路径防火墙（`.env*`、`.npmrc`、`.aws/`、`.ssh/`、`*.pem`/`*.key` 等） |
+| `DISPATCH_DENIED` | 目标工具不在当前会话的隐藏长尾索引中 |
+| `REVISION_CONFLICT` | 文件实际 hash 与 `expectedRevision` 不一致（附带当前 `revision`） |
+| `MATCH_NOT_FOUND` | `oldText` 未找到（附带最接近行片段 `recoveryHint`） |
+| `AMBIGUOUS_MATCH` | `oldText` 命中超过 1 处（需补充上下文以唯一匹配） |
 
 ---
 
-## 安全与平台说明
+## 实测基准数据
 
-- `crates/stride-core` 强制 `#![forbid(unsafe_code)]` 且工作区启用 `unwrap_used = "deny"`。
-- 磁盘 I/O 操作通过 N-API ABI v5 的 libuv `AsyncTask` 在后台线程池执行，避免阻塞 Node.js 事件循环与 DSH SSE 流式输出。
-- 内置祖先逐级 symlink 检查与凭证路径防火墙（`.env*`、`.npmrc`、`.aws/`、`.ssh/`、`*.pem`/`*.key` 等）。
-- `stride_batch_edit` 采用 **fail-closed** 沙箱策略：仅 `workspace-write` / `danger-full-access` 模式允许写入。
-- 详细边界与非目标（如纯 Rust 词法大纲而非 tree-sitter CST、npm 包仅预置 `linux-x64` 二进制等）请参阅 [docs/architecture-and-security.md](./docs/architecture-and-security.md)。
+由仓库内可复现基准脚本 `pnpm bench` 实测输出（对比原始输出 / Schema 与处理后的 UTF-8 字节数）：
+
+| 测试场景 | 原始字节 | 处理后字节 | 节省比例 |
+| :--- | ---: | ---: | ---: |
+| Shell 测试失败日志压缩（240 通过 + 1 失败） | 8,931 B | 330 B | **96.3%** |
+| 大型 MCP JSON 载荷摘要（120 条记录） | 54,741 B | 1,581 B | **97.1%** |
+| 重复读取未改动文件去重 | 8,929 B | 131 B | **98.5%** |
+| 小幅修改后的增量行级 diff | 8,933 B | 524 B | **94.1%** |
+| 60 个工具零回合路由（按 600B/schema 估算） | 36,000 B | 6,889 B | **80.9%** |
+| 40 函数 TS 文件大纲 vs 全文读取 | 5,619 B | 2,822 B | **49.8%** |
+| **合计（6 项基准）** | **123,153 B** | **12,277 B** | **90.0%** |
+
+> 说明：基准衡量的是**工具输出与 Schema 字节压缩率**，并不等同于所有业务会话的计费 Token 降幅；实际收益取决于仓库规模、工具数量与宿主提示缓存命中率。
+
+---
+
+## 安全与能力边界
+
+- **Rust 内存与 FFI 安全**：核心库强制 `#![forbid(unsafe_code)]`，工作区启用 `unwrap_used = "deny"`，所有 N-API 入口经 `std::panic::catch_unwind` 保护。
+- **Fail-Closed 沙箱策略**：`stride_batch_edit` 仅在宿主 `sandboxPolicy` 明确为 `workspace-write` 或 `danger-full-access` 时允许写入。
+- **路径与凭证防火墙**：逐级检查祖先目录与目标 symlink，提交前再次复检（缓解 TOCTOU）；拦截 `.env*`、`.npmrc`、`.netrc`、`.pypirc`、`.git-credentials`、`kubeconfig`、`.aws/`、`.ssh/`、`*.pem`/`*.key`/`*.pfx`/`*.p12`/`*.jks`、`id_rsa`、`id_ed25519`、`credentials.json`、`secrets.json`。
+- **控制面与 PTC 兼容**：DSH 控制面工具（`run_code`、`exit_plan_mode`、`ask_user_question`、`subagent` 等）永久保留不被隐藏；检测到 `tools:ptc-only` 自动解除 Native 工具限制。
+- **能力边界**：代码大纲采用纯 Rust 词法/花括号状态机（支持 TS/JS、Rust、Python、Go、JSON，零 C 依赖、`< 1 ms` 解析延迟），并非完整 `tree-sitter` CST；跨文件写入为全量预检 + 单文件原子替换，而非 OS 级多文件事务。
+
+---
+
+## 常见问题（FAQ）
+
+1. **Windows / macOS 提示缺少 `stride_core.node` 怎么办？**  
+   npm 包当前仅预置 `linux-x64` 动态库。请在本地克隆源码仓库后执行 `pnpm install --frozen-lockfile && pnpm build` 生成对应平台的 `native/<platform>-<arch>/stride_core.node`。
+2. **`stride_read_ref` 查不到较早的 `ref:out-xxx`？**  
+   每会话 `RefStore` 采用 FIFO 淘汰，上限为 **64 条引用**或 **32 MiB**（单条最多保存 16 MiB），会话销毁时自动释放。
+3. **`stride_batch_edit` 返回 `POLICY_DENIED`？**  
+   请确认当前会话处于可写沙箱模式（`workspace-write` / `danger-full-access`），且目标路径不含 `..`、未越界、不经过 symlink。
+4. **遇到问题在哪里反馈？**  
+   请前往公开仓库 Issue 页面反馈：[dsh-token-stride Issues](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/issues)。
+
+---
 
 ## 开源许可
 
-[MIT](./LICENSE) © HeZaoCha
+[MIT](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/LICENSE) © HeZaoCha

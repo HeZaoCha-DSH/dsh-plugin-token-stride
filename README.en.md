@@ -1,51 +1,32 @@
 # dsh-token-stride
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![DSH Compatibility](https://img.shields.io/badge/dsh-%5E0.3.0--rc.2-008672.svg)](./package.json)
-[![Node](https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933.svg)](./package.json)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/LICENSE)
+[![DSH Compatibility](https://img.shields.io/badge/dsh-%5E0.3.0--rc.2-008672.svg)](https://www.npmjs.com/package/dsh-token-stride)
+[![Node](https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933.svg)](https://www.npmjs.com/package/dsh-token-stride)
 
-[中文文档](./README.md) · [Guide (ZH)](./docs/guide.md) · [Tools Reference (ZH)](./docs/tools.md) · [Architecture & Security (ZH)](./docs/architecture-and-security.md) · [Release SOP (ZH)](./docs/release-process.md) · [Changelog](./CHANGELOG.md)
+[中文 README](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/README.md) · [Guide (ZH)](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/docs/guide.md) · [Tools Reference (ZH)](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/docs/tools.md) · [Architecture & Security (ZH)](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/docs/architecture-and-security.md) · [Changelog](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/CHANGELOG.md)
 
-In-process **Rust + N-API** plugin for **DeepSeek Harness (`^0.3.0-rc.2`)** that cuts token usage and round-trips through lossless output compaction, cross-tool incremental read deduplication, zero-turn intent routing, structural code intelligence, and preflighted atomic batch editing.
+In-process **Rust + N-API** plugin for **DeepSeek Harness (`^0.3.0-rc.2`)** that cuts token usage and tool round-trips through lossless output compaction, cross-tool incremental read deduplication, zero-turn intent routing, structural code intelligence, and preflighted atomic batch editing.
 
-> [!IMPORTANT]
-> The published npm tarball currently ships a prebuilt **`linux-x64`** native addon (`native/linux-x64/stride_core.node`) only. On Windows or macOS, build the addon locally with `pnpm build:native`. If the binary for the current platform is missing, the plugin fails loudly with the exact build command instead of silently degrading.
-
----
-
-## Measured Benchmark Results
-
-Measured with the reproducible suite `pnpm bench` ([bench/run.mjs](./bench/run.mjs)):
-
-| Case | Raw Bytes | Output Bytes | Savings |
-| :--- | ---: | ---: | ---: |
-| `phase1-shell-test-compaction` (240 passing + 1 failing test) | 8,931 B | 330 B | **96.3%** |
-| `phase1-mcp-json-summary` (120 MCP JSON records) | 54,741 B | 1,581 B | **97.1%** |
-| `phase1-read-dedup-unchanged` (unchanged re-read) | 8,929 B | 131 B | **98.5%** |
-| `phase1-read-dedup-small-edit-diff` (small edit incremental diff) | 8,933 B | 524 B | **94.1%** |
-| `phase2-zero-turn-routing-60-tools` (60 tools, ~600 B/schema) | 36,000 B | 6,889 B | **80.9%** |
-| `phase3-ast-outline-vs-full-read` (40-function TS outline vs full) | 5,619 B | 2,822 B | **49.8%** |
-| **Total (6 cases)** | **123,153 B** | **12,277 B** | **90.0%** |
-
-These numbers measure tool output / schema byte reduction, not guaranteed billing-token reduction on arbitrary workloads. Real-world savings depend on repo size, active tool count, and prompt cache hit rate.
+> **Platform Support**: The published npm tarball currently ships a prebuilt **`linux-x64`** native addon (`native/linux-x64/stride_core.node`) only. On Windows or macOS, build locally from the public repository (see below). If the binary for your platform is missing, the plugin fails loudly with the exact build command instead of silently degrading.
 
 ---
 
 ## Install
 
-### Global npmjs.org (Recommended)
+### Requirements
+
+- DeepSeek Harness: `^0.3.0-rc.2` (verified against `0.3.0-rc.4`)
+- Node.js: `^22.19.0 || >=24.0.0`
+- Local source builds additionally require Rust `>=1.88` (`edition = "2024"`) and pnpm
+
+### From npmjs.org (Recommended, Linux x64 ready out of the box)
 
 ```sh
 dsh plugin --profile <name> add dsh-token-stride
 ```
 
-### CNB npm Mirror
-
-```sh
-dsh plugin --profile <name> add dsh-token-stride --registry=https://npm.cnb.cool/he.zaocha/Harness-Agent/Plugins/plugins/-/packages/
-```
-
-### Build from Source (Windows / macOS or Development)
+### Build from Source (Windows / macOS)
 
 ```sh
 git clone https://cnb.cool/he.zaocha/Harness-Agent/token-stride.git
@@ -55,7 +36,7 @@ pnpm build
 dsh plugin --profile <name> add .
 ```
 
-### Upgrade / Uninstall / Verify
+### Upgrade, Uninstall & Verify
 
 ```sh
 dsh plugin --profile <name> add dsh-token-stride@latest
@@ -65,26 +46,9 @@ dsh --profile <name> --dump-config
 
 ---
 
-## Registered Tools (8)
+## Configuration (All 7 Keys)
 
-| Tool | Controlled By | Summary |
-| :--- | :--- | :--- |
-| `stride_read_ref` | Always registered | Page or keyword-filter a compacted overflow reference (e.g. `ref:out-001`) |
-| `stride_telemetry` | Always registered | Return session token, cache hit ratio, bytes saved, and top-5 tool latency/bytes stats |
-| `stride_dispatch` | `enableZeroTurnRouting` | Directly call a hidden long-tail indexed tool in-turn (session whitelist enforced) |
-| `stride_outline` | `enableCodeTools` | Extract imports, symbols, line ranges, and content hashes for up to 20 files |
-| `stride_read_symbol` | `enableCodeTools` | Read exact symbol bodies by name with line numbers and revision hash |
-| `stride_context_pack` | `enableCodeTools` | Single-turn workspace search + ranked files + budgeted outlines/snippets |
-| `stride_batch_read` | `enableCodeTools` | Read up to 32 files (symbols or line ranges) in one turn with byte budget and path suggestions |
-| `stride_batch_edit` | `enableCodeTools` | Preflight and atomically apply up to 64 exact edits with optional `expectedRevision` CAS and honest `effectState` |
-
-Full schemas, error codes, and `effectState` semantics are documented in [docs/tools.md](./docs/tools.md) (Chinese).
-
----
-
-## Configuration (7 Keys)
-
-Defined in [src/config.ts](./src/config.ts):
+Override under the `token-stride` section of your DSH profile config:
 
 | Key | Type & Range | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -93,18 +57,99 @@ Defined in [src/config.ts](./src/config.ts):
 | `enableReadDedup` | `boolean` | `true` | Deduplicate repeated reads and emit incremental diffs for small edits |
 | `enableZeroTurnRouting` | `boolean` | `true` | Pre-mount intent-matched tools in-turn and fold long-tail tools into a compact index |
 | `enableCodeTools` | `boolean` | `true` | Register in-process Rust N-API outline, symbol, context-pack, and batch tools |
-| `shellMaxBytes` | `integer` (`512`–`65536`) | `4096` | Byte budget before compacting shell tool outputs |
-| `jsonMaxBytes` | `integer` (`512`–`65536`) | `4096` | Byte budget before summarizing JSON MCP outputs |
+| `shellMaxBytes` | `integer` (`512`–`65536`) | `4096` | UTF-8 byte budget before compacting shell tool outputs |
+| `jsonMaxBytes` | `integer` (`512`–`65536`) | `4096` | UTF-8 byte budget before summarizing JSON MCP outputs |
+
+### Recommended Profile
+
+```yaml
+token-stride:
+  enableTelemetry: true
+  enableCompaction: true
+  enableReadDedup: true
+  enableZeroTurnRouting: true
+  enableCodeTools: true
+  shellMaxBytes: 4096
+  jsonMaxBytes: 4096
+```
 
 ---
 
-## Architecture & Security Highlights
+## Registered Tools (All 8)
 
-- **Pure-Rust core (`crates/stride-core`)**: `#![forbid(unsafe_code)]`, workspace `unwrap_used = "deny"`.
-- **Non-blocking N-API ABI v5 (`crates/stride-napi`)**: split `hot` / `disk` locks; all 6 disk-backed operations run on libuv `AsyncTask` workers so Node.js event loops and DSH SSE streams stay responsive; every FFI entry point is wrapped in `catch_unwind`.
-- **Fail-closed security**: ancestor-by-ancestor symlink rejection, extended credential firewall (`.env*`, `.npmrc`, `.aws/`, `.ssh/`, `*.pem`, `*.key`, etc.), read-only sandbox refusal for `stride_batch_edit`, and session whitelist checks for `stride_dispatch`.
-- **Standardized releases**: no ad-hoc publishing. Every version follows the 6-step SOP in [docs/release-process.md](./docs/release-process.md), gated by `pnpm docs:check`, `pnpm release:check`, and dual-registry CNB pipelines (`.cnb.yml`).
+All disk-backed tools run on libuv `AsyncTask` workers (N-API ABI v5) so the Node.js event loop and DSH SSE streaming never stall.
+
+| Tool | Controlled By | Key Parameters | Summary |
+| :--- | :--- | :--- | :--- |
+| `stride_read_ref` | Always registered | `refId`, `offsetLine?` (`1`), `limitLines?` (`120`), `keyword?` | Page or keyword-filter a compacted overflow reference (e.g. `ref:out-001`) |
+| `stride_telemetry` | Always registered | none (`{}`) | Return session token, cache hit ratio, bytes saved, and top-5 tool stats |
+| `stride_dispatch` | `enableZeroTurnRouting` | `name`, `args?` | Directly call a hidden long-tail indexed tool in-turn (session whitelist enforced) |
+| `stride_outline` | `enableCodeTools` | `paths` (up to 20 relative paths) | Extract imports, symbols, line ranges, and content revision hashes |
+| `stride_read_symbol` | `enableCodeTools` | `path`, `symbols` | Read exact symbol bodies (`function`, `class`, `struct`, `impl<T>`) with line numbers |
+| `stride_context_pack` | `enableCodeTools` | `query`, `subPath?`, `maxTokens?` (`2000`, `256`–`16384`) | Single-turn workspace search + top-6 ranked files + budgeted outlines/snippets |
+| `stride_batch_read` | `enableCodeTools` | `items` (up to 32), `maxTotalBytes?` (`65536`, `1024`–`262144`) | Read multiple files (symbols or line ranges) with byte budget and nearest-path hints |
+| `stride_batch_edit` | `enableCodeTools` | `edits` (`1`–`64` `{ path, oldText, newText, expectedRevision? }`) | Full preflight + atomic temp-file/rename commit returning `effectState` & `receipts` |
+
+### `stride_batch_edit` `effectState` Semantics
+
+- **`"none"`**: Preflight failed or commit aborted before the first file; **zero bytes written**.
+- **`"partial"`**: Commit failed mid-way across multiple files; inspect **`receipts`** carefully and do not blindly retry the whole batch.
+- **`"committed"`**: All edits committed atomically.
+
+### Common Error Codes
+
+| Code | Meaning |
+| :--- | :--- |
+| `POLICY_DENIED` | Read-only sandbox policy, path traversal outside workspace root, or symlink component rejected |
+| `CREDENTIAL_DENIED` | Blocked by credential firewall (`.env*`, `.npmrc`, `.aws/`, `.ssh/`, `*.pem`/`*.key`, etc.) |
+| `DISPATCH_DENIED` | Target tool is not in the current session's hidden long-tail index |
+| `REVISION_CONFLICT` | File hash differs from `expectedRevision` (current `revision` included) |
+| `MATCH_NOT_FOUND` | `oldText` not found (closest snippet provided in `recoveryHint`) |
+| `AMBIGUOUS_MATCH` | `oldText` matched more than once; add surrounding context |
+
+---
+
+## Measured Benchmark Results
+
+Measured with `pnpm bench` (UTF-8 byte reduction of tool outputs / schemas):
+
+| Case | Raw Bytes | Output Bytes | Savings |
+| :--- | ---: | ---: | ---: |
+| Shell test failure log compaction (240 pass + 1 fail) | 8,931 B | 330 B | **96.3%** |
+| Large MCP JSON payload summary (120 records) | 54,741 B | 1,581 B | **97.1%** |
+| Unchanged repeated file read deduplication | 8,929 B | 131 B | **98.5%** |
+| Small edit incremental line diff | 8,933 B | 524 B | **94.1%** |
+| Zero-turn routing over 60 tools (~600 B/schema) | 36,000 B | 6,889 B | **80.9%** |
+| 40-function TS outline vs full read | 5,619 B | 2,822 B | **49.8%** |
+| **Total (6 cases)** | **123,153 B** | **12,277 B** | **90.0%** |
+
+These numbers measure tool output / schema byte reduction, not guaranteed billing-token reduction on every workload. Actual savings depend on repo size, active tool count, and prompt cache hit rate.
+
+---
+
+## Security & Capability Boundaries
+
+- **Rust safety**: `#![forbid(unsafe_code)]` in `stride-core`, workspace `unwrap_used = "deny"`, and `std::panic::catch_unwind` at every N-API boundary.
+- **Fail-closed sandbox**: `stride_batch_edit` only allows writes when `sandboxPolicy` explicitly resolves to `workspace-write` or `danger-full-access`.
+- **Path & credential firewall**: Ancestor-by-ancestor symlink checks plus pre-rename TOCTOU re-check; blocks `.env*`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, `kubeconfig`, `.aws/`, `.ssh/`, `*.pem`/`*.key`/`*.pfx`/`*.p12`/`*.jks`, `id_rsa`, `id_ed25519`, `credentials.json`, and `secrets.json`.
+- **Control-plane & PTC safety**: DSH control-plane tools (`run_code`, `exit_plan_mode`, `ask_user_question`, `subagent`, etc.) are never hidden; `tools:ptc-only` automatically releases Native allowlist restrictions.
+- **Boundaries**: Outlines use a pure-Rust lexical/brace state machine (TS/JS, Rust, Python, Go, JSON; zero C deps, `< 1 ms` latency) rather than a full `tree-sitter` CST. Multi-file edits use full memory preflight + per-file atomic rename rather than OS-level multi-file transactions.
+
+---
+
+## FAQ
+
+1. **Missing `stride_core.node` on Windows / macOS?**  
+   The npm package ships only `linux-x64`. Clone the repository and run `pnpm install --frozen-lockfile && pnpm build` to compile `native/<platform>-<arch>/stride_core.node`.
+2. **Earlier `ref:out-xxx` not found?**  
+   `RefStore` uses per-session FIFO eviction capped at **64 entries** or **32 MiB** (16 MiB max per entry) and clears on session disposal.
+3. **`stride_batch_edit` returns `POLICY_DENIED`?**  
+   Verify the session runs in `workspace-write` or `danger-full-access` mode and the target path stays inside the workspace without `..` or symlinks.
+4. **Where to report issues?**  
+   Open an issue at [dsh-token-stride Issues](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/issues).
+
+---
 
 ## License
 
-[MIT](./LICENSE) © HeZaoCha
+[MIT](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/LICENSE) © HeZaoCha

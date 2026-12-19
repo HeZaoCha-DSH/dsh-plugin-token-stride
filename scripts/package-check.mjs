@@ -77,7 +77,7 @@ for (const entry of requiredEntries) {
 }
 
 for (const line of packedFiles) {
-  for (const prefix of ['src/', 'crates/', 'target/', 'test/', 'bench/']) {
+  for (const prefix of ['src/', 'crates/', 'target/', 'test/', 'bench/', 'docs/']) {
     if (line.startsWith(prefix) || line.includes(` ${prefix}`)) {
       console.error(`package:check failed: forbidden path "${line}" in pack output`)
       process.exit(1)

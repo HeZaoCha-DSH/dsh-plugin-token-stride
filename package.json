@@ -1,6 +1,6 @@
 {
   "name": "dsh-token-stride",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "type": "module",
   "sideEffects": false,
   "description": "Rust + N-API token-efficiency, output compaction, zero-turn routing and AST code intelligence plugin for DeepSeek Harness",
@@ -41,7 +41,6 @@
     "README.md",
     "README.en.md",
     "CHANGELOG.md",
-    "docs/**/*.md",
     "LICENSE",
     "package.json"
   ],

@@ -23,15 +23,9 @@
 dsh plugin --profile <name> add dsh-token-stride
 ```
 
-### 2.2 从 CNB 内部 npm 制品库安装
+### 2.2 Windows / macOS 本地构建
 
-```sh
-dsh plugin --profile <name> add dsh-token-stride --registry=https://npm.cnb.cool/he.zaocha/Harness-Agent/Plugins/plugins/-/packages/
-```
-
-### 2.3 Windows / macOS 本地构建
-
-由于 CNB 云原生构建节点为 Linux `amd64`，发行包当前仅内置 `native/linux-x64/stride_core.node`。在 Windows 或 macOS 上请按如下步骤构建并安装：
+由于自动构建节点为 Linux `amd64`，npm 发行包当前仅内置 `native/linux-x64/stride_core.node`。在 Windows 或 macOS 上请按如下步骤从源码构建并安装：
 
 ```sh
 git clone https://cnb.cool/he.zaocha/Harness-Agent/token-stride.git
@@ -42,7 +36,7 @@ pnpm build:ts
 dsh plugin --profile <name> add .
 ```
 
-### 2.4 验证加载结果
+### 2.3 验证加载结果
 
 ```sh
 dsh --profile <name> --dump-config
@@ -50,13 +44,13 @@ dsh --profile <name> --dump-config
 
 确认输出中包含 `token-stride` 插件配置段。如果使用隔离环境测试，可参考 [scripts/test-dsh-e2e.mjs](../scripts/test-dsh-e2e.mjs) 通过独立临时 `DSH_HOME` 运行。
 
-### 2.5 Desktop / Web / TUI 差异
+### 2.4 Desktop / Web / TUI 差异
 
 - **CLI / TUI**：直接使用 `dsh plugin --profile <name> add ...` 安装后重启会话即可生效。
 - **Desktop / Web**：在对应 Profile 下安装后，需刷新或重启该会话实例；插件遵循 `agent/disposed` 与 `session/disposed` 生命周期自动释放会话内存与原生句柄。
 - 本插件为纯后台工具与 Hook 增强，不提供独立前端 UI 面板。
 
-### 2.6 升级与卸载
+### 2.5 升级与卸载
 
 ```sh
 # 升级到最新正式版
