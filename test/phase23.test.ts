@@ -67,25 +67,25 @@ describe('Phase 2 & Phase 3: Zero-Turn Routing, Direct Dispatch & AST Code Intel
     expect(turn2.hiddenTools).not.toContain('jira_create_issue')
   })
 
-  it('scans workspace in-process, skips credentials, extracts outlines, symbols, and builds bounded context pack', () => {
+  it('scans workspace in-process, skips credentials, extracts outlines, symbols, and builds bounded context pack', async () => {
     const rt = makeRuntime()
     const ws = makeTempWorkspace()
 
-    const files = rt.scanWorkspace(ws, true)
+    const files = await rt.scanWorkspace(ws, true)
     expect(files.map((f) => f.relPath)).toEqual(['src/auth.ts'])
 
-    const outlines = rt.outlineFiles(ws, ['src/auth.ts', '.env'])
+    const outlines = await rt.outlineFiles(ws, ['src/auth.ts', '.env'])
     expect(outlines[0]?.ok).toBe(true)
     expect(outlines[0]?.outline?.symbols.map((s) => s.name)).toEqual(['verifyAuthToken', 'SessionManager'])
     expect(outlines[1]?.ok).toBe(false)
     expect(outlines[1]?.error).toContain('CREDENTIAL_DENIED')
 
-    const sym = rt.readSymbols(ws, 'src/auth.ts', ['verifyAuthToken', 'nope'])
+    const sym = await rt.readSymbols(ws, 'src/auth.ts', ['verifyAuthToken', 'nope'])
     expect(sym.found).toHaveLength(1)
     expect(sym.found[0]?.code).toContain('Validates bearer token')
     expect(sym.missing).toEqual(['nope'])
 
-    const pack = rt.contextPack(ws, 'verifyAuthToken', undefined, 1024)
+    const pack = await rt.contextPack(ws, 'verifyAuthToken', undefined, 1024)
     expect(pack.totalHits).toBeGreaterThanOrEqual(2)
     expect(pack.files[0]?.path).toBe('src/auth.ts')
     expect(pack.files[0]?.snippets.length).toBeGreaterThan(0)

@@ -209,35 +209,35 @@ describe('End-to-End Acceptance Suite (Phases 0-4 + Real Cordis + Security + Str
     expect(p2.nextOffset).toBeNull()
   })
 
-  it('extracts Rust impl<T>, Python, and Go symbols accurately and blocks credential files', () => {
+  it('extracts Rust impl<T>, Python, and Go symbols accurately and blocks credential files', async () => {
     const rt = makeRuntime()
     const ws = makeMultiLangWorkspace()
 
-    const rustSym = rt.readSymbols(ws, 'src/lib.rs', ['Cache'])
+    const rustSym = await rt.readSymbols(ws, 'src/lib.rs', ['Cache'])
     expect(rustSym.found.length).toBeGreaterThanOrEqual(1)
     expect(rustSym.found[0]?.code).toContain('Generic cache container')
 
-    const pySym = rt.readSymbols(ws, 'src/worker.py', ['process_job'])
+    const pySym = await rt.readSymbols(ws, 'src/worker.py', ['process_job'])
     expect(pySym.found).toHaveLength(1)
     expect(pySym.found[0]?.code).toContain('return True')
 
-    const goSym = rt.readSymbols(ws, 'src/server.go', ['Start'])
+    const goSym = await rt.readSymbols(ws, 'src/server.go', ['Start'])
     expect(goSym.found).toHaveLength(1)
     expect(goSym.found[0]?.code).toContain('fmt.Println(s.Port)')
 
     // Security: credential files & traversal blocked across outline, batch_read, batch_edit
-    const credRead = rt.batchRead(ws, [{ path: '.env.local' }, { path: 'credentials.json' }, { path: '../outside.txt' }])
+    const credRead = await rt.batchRead(ws, [{ path: '.env.local' }, { path: 'credentials.json' }, { path: '../outside.txt' }])
     expect(credRead.items.every((i) => !i.ok)).toBe(true)
     expect(credRead.items[0]?.error).toContain('CREDENTIAL_DENIED')
     expect(credRead.items[1]?.error).toContain('CREDENTIAL_DENIED')
     expect(credRead.items[2]?.error).toContain('POLICY_DENIED')
   })
 
-  it('applies multi-hunk edits to the same file atomically and rejects ambiguous matches cleanly', () => {
+  it('applies multi-hunk edits to the same file atomically and rejects ambiguous matches cleanly', async () => {
     const rt = makeRuntime()
     const ws = makeMultiLangWorkspace()
 
-    const multi = rt.batchEdit(ws, false, [
+    const multi = await rt.batchEdit(ws, false, [
       { path: 'src/app.ts', oldText: 'VERSION = "1.0.0"', newText: 'VERSION = "1.0.1"' },
       { path: 'src/app.ts', oldText: 'MODE = "dev"', newText: 'MODE = "prod"' },
     ])
@@ -248,7 +248,7 @@ describe('End-to-End Acceptance Suite (Phases 0-4 + Real Cordis + Security + Str
     expect(updated).toContain('MODE = "prod"')
 
     // Ambiguous match must be refused
-    const amb = rt.batchEdit(ws, false, [{ path: 'src/app.ts', oldText: 'export ', newText: '' }])
+    const amb = await rt.batchEdit(ws, false, [{ path: 'src/app.ts', oldText: 'export ', newText: '' }])
     expect(amb.ok).toBe(false)
     expect(amb.errorCode).toBe('AMBIGUOUS_MATCH')
   })

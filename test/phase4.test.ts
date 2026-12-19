@@ -34,11 +34,11 @@ afterEach(() => {
 })
 
 describe('Phase 4: Declarative Batch Read/Edit & Self-Healing Recovery', () => {
-  it('reads multiple files in one call and suggests nearest paths on typos', () => {
+  it('reads multiple files in one call and suggests nearest paths on typos', async () => {
     const rt = makeRuntime()
     const ws = makeWorkspace()
 
-    const res = rt.batchRead(ws, [
+    const res = await rt.batchRead(ws, [
       { path: 'src/billing.ts', symbols: ['computeTotal'] },
       { path: 'src/billng.ts' }, // typo
     ])
@@ -49,12 +49,12 @@ describe('Phase 4: Declarative Batch Read/Edit & Self-Healing Recovery', () => {
     expect(res.items[1]?.suggestions).toContain('src/billing.ts')
   })
 
-  it('enforces read-only policy, atomic preflight zero-dirty-write, CAS revision, and self-healing mismatch hints', () => {
+  it('enforces read-only policy, atomic preflight zero-dirty-write, CAS revision, and self-healing mismatch hints', async () => {
     const rt = makeRuntime()
     const ws = makeWorkspace()
 
     // 1. Read-only policy must refuse immediately
-    const ro = rt.batchEdit(ws, true, [
+    const ro = await rt.batchEdit(ws, true, [
       { path: 'src/invoice.ts', oldText: 'TAX_RATE = 0.1', newText: 'TAX_RATE = 0.2' },
     ])
     expect(ro.ok).toBe(false)
@@ -62,7 +62,7 @@ describe('Phase 4: Declarative Batch Read/Edit & Self-Healing Recovery', () => {
     expect(ro.retryable).toBe(false)
 
     // 2. Partial mismatch must leave earlier file completely untouched and return closest snippet
-    const bad = rt.batchEdit(ws, false, [
+    const bad = await rt.batchEdit(ws, false, [
       { path: 'src/invoice.ts', oldText: 'TAX_RATE = 0.1', newText: 'TAX_RATE = 0.2' },
       { path: 'src/billing.ts', oldText: 'return price * 9.9', newText: 'return price * 1.2' },
     ])
@@ -72,14 +72,14 @@ describe('Phase 4: Declarative Batch Read/Edit & Self-Healing Recovery', () => {
     expect(readFileSync(join(ws, 'src', 'invoice.ts'), 'utf8')).toContain('TAX_RATE = 0.1')
 
     // 3. Stale expectedRevision rejected cleanly
-    const stale = rt.batchEdit(ws, false, [
+    const stale = await rt.batchEdit(ws, false, [
       { path: 'src/invoice.ts', oldText: 'TAX_RATE = 0.1', newText: 'TAX_RATE = 0.2', expectedRevision: 'deadbeef00000000' },
     ])
     expect(stale.ok).toBe(false)
     expect(stale.errorCode).toBe('REVISION_CONFLICT')
 
     // 4. Valid atomic multi-file edit succeeds in one call
-    const ok = rt.batchEdit(ws, false, [
+    const ok = await rt.batchEdit(ws, false, [
       { path: 'src/invoice.ts', oldText: 'TAX_RATE = 0.1', newText: 'TAX_RATE = 0.15' },
       { path: 'src/billing.ts', oldText: 'return price * 1.1', newText: 'return price * 1.15' },
     ])

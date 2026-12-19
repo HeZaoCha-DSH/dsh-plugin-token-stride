@@ -159,36 +159,36 @@ describe('v1.1.0 Security, Stability & Performance Hardening', () => {
     expect(lookupScope).toBe(agent)
   })
 
-  it('blocks extended credential paths (.npmrc, .aws/credentials, certs/client.p12) across outline, batchRead and batchEdit', () => {
+  it('blocks extended credential paths (.npmrc, .aws/credentials, certs/client.p12) across outline, batchRead and batchEdit', async () => {
     const rt = makeRuntime()
     const ws = makeWorkspace()
     const targets = ['.npmrc', '.aws/credentials', 'certs/client.p12']
 
-    const outlines = rt.outlineFiles(ws, targets)
+    const outlines = await rt.outlineFiles(ws, targets)
     expect(outlines.every((o) => !o.ok && (o.error ?? '').includes('CREDENTIAL_DENIED'))).toBe(true)
 
-    const reads = rt.batchRead(ws, targets.map((path) => ({ path })))
+    const reads = await rt.batchRead(ws, targets.map((path) => ({ path })))
     expect(reads.items.every((i) => !i.ok && (i.error ?? '').includes('CREDENTIAL_DENIED'))).toBe(true)
 
     for (const path of targets) {
-      const edit = rt.batchEdit(ws, false, [{ path, oldText: 'a', newText: 'b' }])
+      const edit = await rt.batchEdit(ws, false, [{ path, oldText: 'a', newText: 'b' }])
       expect(edit.ok).toBe(false)
       expect(edit.effectState).toBe('none')
       expect(edit.errorMessage ?? '').toContain('CREDENTIAL_DENIED')
     }
   })
 
-  it('keeps brace matching accurate when strings or comments contain braces', () => {
+  it('keeps brace matching accurate when strings or comments contain braces', async () => {
     const rt = makeRuntime()
     const ws = makeWorkspace()
-    const outline = rt.outlineFiles(ws, ['src/tricky.ts'])
+    const outline = await rt.outlineFiles(ws, ['src/tricky.ts'])
     expect(outline[0]?.ok).toBe(true)
     const syms = outline[0]?.outline?.symbols ?? []
     expect(syms.map((s) => s.name)).toEqual(['withBraces', 'afterTricky'])
     expect(syms[0]?.startLine).toBe(1)
     expect(syms[0]?.endLine).toBe(7)
 
-    const body = rt.readSymbols(ws, 'src/tricky.ts', ['withBraces'])
+    const body = await rt.readSymbols(ws, 'src/tricky.ts', ['withBraces'])
     expect(body.found[0]?.code).toContain('return close + single + tpl')
   })
 
@@ -310,36 +310,36 @@ describe('v1.1.0 Security, Stability & Performance Hardening', () => {
     expect(frozenResult.content[0]?.text).toBe(frozenText)
   })
 
-  it('refreshes contextPack immediately after invalidateWorkspaceCache sees a newly created file', () => {
+  it('refreshes contextPack immediately after invalidateWorkspaceCache sees a newly created file', async () => {
     const rt = makeRuntime()
     const ws = makeWorkspace()
-    const before = rt.contextPack(ws, 'UNIQUE_MARKER_V110')
+    const before = await rt.contextPack(ws, 'UNIQUE_MARKER_V110')
     expect(before.totalHits).toBe(0)
 
     writeFileSync(join(ws, 'src', 'fresh.ts'), 'export const UNIQUE_MARKER_V110 = true\n')
     rt.invalidateWorkspaceCache(ws)
-    const after = rt.contextPack(ws, 'UNIQUE_MARKER_V110')
+    const after = await rt.contextPack(ws, 'UNIQUE_MARKER_V110')
     expect(after.totalHits).toBe(1)
     expect(after.files[0]?.path).toBe('src/fresh.ts')
   })
 
-  it('reports effectState=committed on success and effectState=none on preflight failure', () => {
+  it('reports effectState=committed on success and effectState=none on preflight failure', async () => {
     const rt = makeRuntime()
     const ws = makeWorkspace()
 
-    const fail = rt.batchEdit(ws, false, [
+    const fail = await rt.batchEdit(ws, false, [
       { path: 'src/tricky.ts', oldText: 'DOES_NOT_EXIST', newText: 'X' },
     ])
     expect(fail.ok).toBe(false)
     expect(fail.effectState).toBe('none')
     expect(fail.appliedFiles).toBe(0)
 
-    const ok = rt.batchEdit(ws, false, [
+    const ok = await rt.batchEdit(ws, false, [
       { path: 'src/tricky.ts', oldText: 'return 42', newText: 'return 100' },
     ])
     expect(ok.ok).toBe(true)
     expect(ok.effectState).toBe('committed')
     expect(ok.appliedFiles).toBe(1)
-    expect(rt.abiVersion()).toBe(4)
+    expect(rt.abiVersion()).toBe(5)
   })
 })

@@ -2,7 +2,7 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use stride_core::ast::{build_context_pack, extract_outline, read_symbols};
 use stride_core::batch::{BatchEditOp, BatchReadRequest, execute_batch_edit, execute_batch_read};
 use stride_core::compact::{RefStore, compact_json_output, compact_shell_output};
@@ -44,10 +44,206 @@ fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
         .map_err(|e| Error::from_reason(format!("json serialize failed: {e}")))
 }
 
+pub struct ScanWorkspaceTask {
+    disk: Arc<Mutex<WorkspaceIndexCache>>,
+    workspace_root: String,
+    force_refresh: bool,
+}
+
+#[napi]
+impl Task for ScanWorkspaceTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guard_ffi(|| {
+            let mut disk = self
+                .disk
+                .lock()
+                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
+            let files = disk
+                .scan(Path::new(&self.workspace_root), self.force_refresh)
+                .map_err(Error::from_reason)?;
+            to_json(&files)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct OutlineFilesTask {
+    workspace_root: String,
+    paths: Vec<String>,
+}
+
+#[napi]
+impl Task for OutlineFilesTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guard_ffi(|| {
+            let root = Path::new(&self.workspace_root);
+            let mut results = Vec::with_capacity(self.paths.len().min(20));
+            for p in self.paths.iter().take(20) {
+                match read_safe_utf8(root, p) {
+                    Ok((rel, content)) => results.push(serde_json::json!({
+                        "ok": true,
+                        "outline": extract_outline(&rel, &content),
+                    })),
+                    Err(err) => results.push(serde_json::json!({
+                        "ok": false,
+                        "path": p,
+                        "error": err,
+                    })),
+                }
+            }
+            to_json(&results)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ReadSymbolsTask {
+    workspace_root: String,
+    path: String,
+    symbols: Vec<String>,
+}
+
+#[napi]
+impl Task for ReadSymbolsTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guard_ffi(|| {
+            let (rel, content) = read_safe_utf8(Path::new(&self.workspace_root), &self.path)
+                .map_err(Error::from_reason)?;
+            let res = read_symbols(&rel, &content, &self.symbols);
+            to_json(&res)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ContextPackTask {
+    disk: Arc<Mutex<WorkspaceIndexCache>>,
+    workspace_root: String,
+    query: String,
+    sub_path: Option<String>,
+    max_tokens: u32,
+}
+
+#[napi]
+impl Task for ContextPackTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guard_ffi(|| {
+            let mut disk = self
+                .disk
+                .lock()
+                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
+            let res = build_context_pack(
+                &mut disk,
+                Path::new(&self.workspace_root),
+                &self.query,
+                self.sub_path.as_deref(),
+                self.max_tokens as usize,
+            )
+            .map_err(Error::from_reason)?;
+            to_json(&res)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct BatchReadTask {
+    disk: Arc<Mutex<WorkspaceIndexCache>>,
+    workspace_root: String,
+    requests_json: String,
+    max_total_bytes: u32,
+}
+
+#[napi]
+impl Task for BatchReadTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guard_ffi(|| {
+            let requests: Vec<BatchReadRequest> = serde_json::from_str(&self.requests_json)
+                .map_err(|e| Error::from_reason(format!("invalid requests_json: {e}")))?;
+            let mut disk = self
+                .disk
+                .lock()
+                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
+            let res = execute_batch_read(
+                &mut disk,
+                Path::new(&self.workspace_root),
+                &requests,
+                self.max_total_bytes as usize,
+            );
+            to_json(&res)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct BatchEditTask {
+    disk: Arc<Mutex<WorkspaceIndexCache>>,
+    workspace_root: String,
+    read_only: bool,
+    edits_json: String,
+}
+
+#[napi]
+impl Task for BatchEditTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guard_ffi(|| {
+            let edits: Vec<BatchEditOp> = serde_json::from_str(&self.edits_json)
+                .map_err(|e| Error::from_reason(format!("invalid edits_json: {e}")))?;
+            let mut disk = self
+                .disk
+                .lock()
+                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
+            let res = execute_batch_edit(
+                &mut disk,
+                Path::new(&self.workspace_root),
+                self.read_only,
+                &edits,
+            );
+            to_json(&res)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
 #[napi]
 pub struct StrideRuntime {
     hot: Mutex<HotState>,
-    disk: Mutex<WorkspaceIndexCache>,
+    disk: Arc<Mutex<WorkspaceIndexCache>>,
 }
 
 #[napi]
@@ -57,14 +253,14 @@ impl StrideRuntime {
         guard_ffi(|| {
             Ok(Self {
                 hot: Mutex::new(HotState::new()),
-                disk: Mutex::new(WorkspaceIndexCache::new()),
+                disk: Arc::new(Mutex::new(WorkspaceIndexCache::new())),
             })
         })
     }
 
     #[napi]
     pub fn abi_version(&self) -> u32 {
-        4
+        5
     }
 
     #[napi]
@@ -242,16 +438,11 @@ impl StrideRuntime {
         &self,
         workspace_root: String,
         force_refresh: bool,
-    ) -> Result<String> {
-        guard_ffi(|| {
-            let mut disk = self
-                .disk
-                .lock()
-                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
-            let files = disk
-                .scan(Path::new(&workspace_root), force_refresh)
-                .map_err(Error::from_reason)?;
-            to_json(&files)
+    ) -> AsyncTask<ScanWorkspaceTask> {
+        AsyncTask::new(ScanWorkspaceTask {
+            disk: Arc::clone(&self.disk),
+            workspace_root,
+            force_refresh,
         })
     }
 
@@ -268,24 +459,14 @@ impl StrideRuntime {
     }
 
     #[napi]
-    pub fn outline_files_json(&self, workspace_root: String, paths: Vec<String>) -> Result<String> {
-        guard_ffi(|| {
-            let root = Path::new(&workspace_root);
-            let mut results = Vec::with_capacity(paths.len().min(20));
-            for p in paths.into_iter().take(20) {
-                match read_safe_utf8(root, &p) {
-                    Ok((rel, content)) => results.push(serde_json::json!({
-                        "ok": true,
-                        "outline": extract_outline(&rel, &content),
-                    })),
-                    Err(err) => results.push(serde_json::json!({
-                        "ok": false,
-                        "path": p,
-                        "error": err,
-                    })),
-                }
-            }
-            to_json(&results)
+    pub fn outline_files_json(
+        &self,
+        workspace_root: String,
+        paths: Vec<String>,
+    ) -> AsyncTask<OutlineFilesTask> {
+        AsyncTask::new(OutlineFilesTask {
+            workspace_root,
+            paths,
         })
     }
 
@@ -295,12 +476,11 @@ impl StrideRuntime {
         workspace_root: String,
         path: String,
         symbols: Vec<String>,
-    ) -> Result<String> {
-        guard_ffi(|| {
-            let (rel, content) =
-                read_safe_utf8(Path::new(&workspace_root), &path).map_err(Error::from_reason)?;
-            let res = read_symbols(&rel, &content, &symbols);
-            to_json(&res)
+    ) -> AsyncTask<ReadSymbolsTask> {
+        AsyncTask::new(ReadSymbolsTask {
+            workspace_root,
+            path,
+            symbols,
         })
     }
 
@@ -311,21 +491,13 @@ impl StrideRuntime {
         query: String,
         sub_path: Option<String>,
         max_tokens: u32,
-    ) -> Result<String> {
-        guard_ffi(|| {
-            let mut disk = self
-                .disk
-                .lock()
-                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
-            let res = build_context_pack(
-                &mut disk,
-                Path::new(&workspace_root),
-                &query,
-                sub_path.as_deref(),
-                max_tokens as usize,
-            )
-            .map_err(Error::from_reason)?;
-            to_json(&res)
+    ) -> AsyncTask<ContextPackTask> {
+        AsyncTask::new(ContextPackTask {
+            disk: Arc::clone(&self.disk),
+            workspace_root,
+            query,
+            sub_path,
+            max_tokens,
         })
     }
 
@@ -335,21 +507,12 @@ impl StrideRuntime {
         workspace_root: String,
         requests_json: String,
         max_total_bytes: u32,
-    ) -> Result<String> {
-        guard_ffi(|| {
-            let requests: Vec<BatchReadRequest> = serde_json::from_str(&requests_json)
-                .map_err(|e| Error::from_reason(format!("invalid requests_json: {e}")))?;
-            let mut disk = self
-                .disk
-                .lock()
-                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
-            let res = execute_batch_read(
-                &mut disk,
-                Path::new(&workspace_root),
-                &requests,
-                max_total_bytes as usize,
-            );
-            to_json(&res)
+    ) -> AsyncTask<BatchReadTask> {
+        AsyncTask::new(BatchReadTask {
+            disk: Arc::clone(&self.disk),
+            workspace_root,
+            requests_json,
+            max_total_bytes,
         })
     }
 
@@ -359,16 +522,12 @@ impl StrideRuntime {
         workspace_root: String,
         read_only: bool,
         edits_json: String,
-    ) -> Result<String> {
-        guard_ffi(|| {
-            let edits: Vec<BatchEditOp> = serde_json::from_str(&edits_json)
-                .map_err(|e| Error::from_reason(format!("invalid edits_json: {e}")))?;
-            let mut disk = self
-                .disk
-                .lock()
-                .map_err(|_| Error::from_reason("stride disk cache mutex poisoned"))?;
-            let res = execute_batch_edit(&mut disk, Path::new(&workspace_root), read_only, &edits);
-            to_json(&res)
+    ) -> AsyncTask<BatchEditTask> {
+        AsyncTask::new(BatchEditTask {
+            disk: Arc::clone(&self.disk),
+            workspace_root,
+            read_only,
+            edits_json,
         })
     }
 

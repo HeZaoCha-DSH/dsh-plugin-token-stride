@@ -319,7 +319,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
         const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === 'string') : []
         const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
-        return { items: rt.outlineFiles(root, paths) } as unknown as Record<string, unknown>
+        return { items: await rt.outlineFiles(root, paths) } as unknown as Record<string, unknown>
       },
     })
 
@@ -346,7 +346,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const filePath = typeof args.path === 'string' ? args.path : ''
         const symbols = Array.isArray(args.symbols) ? args.symbols.filter((s): s is string => typeof s === 'string') : []
         const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
-        return rt.readSymbols(root, filePath, symbols) as unknown as Record<string, unknown>
+        return (await rt.readSymbols(root, filePath, symbols)) as unknown as Record<string, unknown>
       },
     })
 
@@ -375,7 +375,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const subPath = typeof args.subPath === 'string' ? args.subPath : undefined
         const maxTokens = typeof args.maxTokens === 'number' ? args.maxTokens : 2000
         const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
-        return rt.contextPack(root, query, subPath, maxTokens) as unknown as Record<string, unknown>
+        return (await rt.contextPack(root, query, subPath, maxTokens)) as unknown as Record<string, unknown>
       },
     })
 
@@ -402,7 +402,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const items = Array.isArray(args.items) ? (args.items as BatchReadRequest[]) : []
         const maxTotalBytes = typeof args.maxTotalBytes === 'number' ? args.maxTotalBytes : 65536
         const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
-        return rt.batchRead(root, items, maxTotalBytes) as unknown as Record<string, unknown>
+        return (await rt.batchRead(root, items, maxTotalBytes)) as unknown as Record<string, unknown>
       },
     })
 
@@ -427,7 +427,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
         const edits = Array.isArray(args.edits) ? (args.edits as BatchEditOp[]) : []
         const { workspaceRoot, readOnly } = resolveWorkspacePolicy(ctx, exec, options.workspaceRootFallback)
-        return rt.batchEdit(workspaceRoot, readOnly, edits) as unknown as Record<string, unknown>
+        return (await rt.batchEdit(workspaceRoot, readOnly, edits)) as unknown as Record<string, unknown>
       },
     })
   }

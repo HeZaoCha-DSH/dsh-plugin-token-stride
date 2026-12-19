@@ -1,4 +1,5 @@
-# CNB 云原生构建与版本发布流水线（dsh-token-stride）
+# CNB 云原生构建与双端版本发布流水线（dsh-token-stride）
+# 支持同时发布至 CNB npm 制品库（自动使用 CNB_TOKEN）与全球 npmjs.org（配置 NPM_TOKEN secret 后自动发布）
 $:
   push:
     - name: ci-linux-amd64
@@ -38,12 +39,12 @@ $:
             pnpm build
             pnpm typecheck
             pnpm lint
-        - name: test, benchmark and package check
+        - name: test, benchmark and npm-global package check
           script: |
             set -eu
             pnpm test
             pnpm bench
-            pnpm package:check -- --require-native
+            pnpm package:check -- --require-native --npm-global
 
   pull_request:
     - name: pr-linux-amd64
@@ -75,7 +76,7 @@ $:
             pnpm lint
             pnpm test
             pnpm bench
-            pnpm package:check -- --require-native
+            pnpm package:check -- --require-native --npm-global
 
   tag_push:
     - name: release-npm-linux-amd64
@@ -119,7 +120,7 @@ $:
             pnpm lint
             pnpm test
             pnpm bench
-            pnpm package:check -- --require-native
+            pnpm package:check -- --require-native --npm-global
         - name: publish package to CNB npm registry
           script: |
             set -eu
@@ -134,3 +135,24 @@ $:
             printf "registry=%s\n%s\nalways-auth=true\n" "$REGISTRY" "$AUTH_HOST" > "$TMP_NPMRC"
             npm publish --userconfig "$TMP_NPMRC" --registry "$REGISTRY" --access public
             echo "Published dsh-token-stride@${CNB_BRANCH} to ${REGISTRY}"
+        - name: publish package to global npmjs.org
+          script: |
+            set -eu
+            case "${CNB_BRANCH:-}" in
+              v*) ;;
+              *) exit 0 ;;
+            esac
+            if [ -z "${NPM_TOKEN:-}" ]; then
+              if [ "${REQUIRE_NPM_PUBLISH:-0}" = "1" ]; then
+                echo "ERROR: REQUIRE_NPM_PUBLISH=1 but NPM_TOKEN is not set in CNB secrets."
+                exit 1
+              fi
+              echo "SKIP: NPM_TOKEN not configured in CNB secrets."
+              echo "To enable global npmjs.org auto-publish, add an automation token secret named NPM_TOKEN in CNB repository settings."
+              exit 0
+            fi
+            TMP_NPMRC="$(mktemp)"
+            trap 'rm -f "$TMP_NPMRC"' EXIT
+            printf "//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n" "$NPM_TOKEN" > "$TMP_NPMRC"
+            npm publish --userconfig "$TMP_NPMRC" --registry https://registry.npmjs.org/ --access public
+            echo "Published https://www.npmjs.com/package/dsh-token-stride (${CNB_BRANCH})"

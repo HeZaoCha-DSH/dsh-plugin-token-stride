@@ -174,13 +174,13 @@ export interface RawStrideRuntime {
   readRefJson(sessionId: string, refId: string, offsetLine: number, limitLines: number, keyword?: string): string
   dedupReadJson(sessionId: string, key: string, callId: string, content: string, liveCallIds: string[]): string
   routeToolsJson(userMessage: string, availableToolsJson: string, alreadyUnlocked: string[]): string
-  scanWorkspaceJson(workspaceRoot: string, forceRefresh: boolean): string
+  scanWorkspaceJson(workspaceRoot: string, forceRefresh: boolean): Promise<string>
   invalidateWorkspaceCache(workspaceRoot: string): void
-  outlineFilesJson(workspaceRoot: string, paths: string[]): string
-  readSymbolsJson(workspaceRoot: string, path: string, symbols: string[]): string
-  contextPackJson(workspaceRoot: string, query: string, subPath: string | null | undefined, maxTokens: number): string
-  batchReadJson(workspaceRoot: string, requestsJson: string, maxTotalBytes: number): string
-  batchEditJson(workspaceRoot: string, readOnly: boolean, editsJson: string): string
+  outlineFilesJson(workspaceRoot: string, paths: string[]): Promise<string>
+  readSymbolsJson(workspaceRoot: string, path: string, symbols: string[]): Promise<string>
+  contextPackJson(workspaceRoot: string, query: string, subPath: string | null | undefined, maxTokens: number): Promise<string>
+  batchReadJson(workspaceRoot: string, requestsJson: string, maxTotalBytes: number): Promise<string>
+  batchEditJson(workspaceRoot: string, readOnly: boolean, editsJson: string): Promise<string>
   disposeSession(sessionId: string): void
   dispose(): void
 }
@@ -247,32 +247,32 @@ export class StrideRuntimeClient {
     return JSON.parse(this.raw.routeToolsJson(userMessage, JSON.stringify(available), alreadyUnlocked)) as RoutePlan
   }
 
-  scanWorkspace(workspaceRoot: string, forceRefresh = false): IndexedFile[] {
-    return JSON.parse(this.raw.scanWorkspaceJson(workspaceRoot, forceRefresh)) as IndexedFile[]
+  async scanWorkspace(workspaceRoot: string, forceRefresh = false): Promise<IndexedFile[]> {
+    return JSON.parse(await this.raw.scanWorkspaceJson(workspaceRoot, forceRefresh)) as IndexedFile[]
   }
 
   invalidateWorkspaceCache(workspaceRoot: string): void {
     this.raw.invalidateWorkspaceCache(workspaceRoot)
   }
 
-  outlineFiles(workspaceRoot: string, paths: string[]): { ok: boolean; outline?: FileOutline; path?: string; error?: string }[] {
-    return JSON.parse(this.raw.outlineFilesJson(workspaceRoot, paths)) as { ok: boolean; outline?: FileOutline; path?: string; error?: string }[]
+  async outlineFiles(workspaceRoot: string, paths: string[]): Promise<{ ok: boolean; outline?: FileOutline; path?: string; error?: string }[]> {
+    return JSON.parse(await this.raw.outlineFilesJson(workspaceRoot, paths)) as { ok: boolean; outline?: FileOutline; path?: string; error?: string }[]
   }
 
-  readSymbols(workspaceRoot: string, path: string, symbols: string[]): SymbolReadResult {
-    return JSON.parse(this.raw.readSymbolsJson(workspaceRoot, path, symbols)) as SymbolReadResult
+  async readSymbols(workspaceRoot: string, path: string, symbols: string[]): Promise<SymbolReadResult> {
+    return JSON.parse(await this.raw.readSymbolsJson(workspaceRoot, path, symbols)) as SymbolReadResult
   }
 
-  contextPack(workspaceRoot: string, query: string, subPath?: string, maxTokens = 2000): ContextPackResult {
-    return JSON.parse(this.raw.contextPackJson(workspaceRoot, query, subPath ?? null, clampU32(maxTokens))) as ContextPackResult
+  async contextPack(workspaceRoot: string, query: string, subPath?: string, maxTokens = 2000): Promise<ContextPackResult> {
+    return JSON.parse(await this.raw.contextPackJson(workspaceRoot, query, subPath ?? null, clampU32(maxTokens))) as ContextPackResult
   }
 
-  batchRead(workspaceRoot: string, requests: BatchReadRequest[], maxTotalBytes = 65536): BatchReadResponse {
-    return JSON.parse(this.raw.batchReadJson(workspaceRoot, JSON.stringify(requests), clampU32(maxTotalBytes))) as BatchReadResponse
+  async batchRead(workspaceRoot: string, requests: BatchReadRequest[], maxTotalBytes = 65536): Promise<BatchReadResponse> {
+    return JSON.parse(await this.raw.batchReadJson(workspaceRoot, JSON.stringify(requests), clampU32(maxTotalBytes))) as BatchReadResponse
   }
 
-  batchEdit(workspaceRoot: string, readOnly: boolean, edits: BatchEditOp[]): BatchEditResponse {
-    return JSON.parse(this.raw.batchEditJson(workspaceRoot, readOnly, JSON.stringify(edits))) as BatchEditResponse
+  async batchEdit(workspaceRoot: string, readOnly: boolean, edits: BatchEditOp[]): Promise<BatchEditResponse> {
+    return JSON.parse(await this.raw.batchEditJson(workspaceRoot, readOnly, JSON.stringify(edits))) as BatchEditResponse
   }
 
   disposeSession(sessionId: string): void {

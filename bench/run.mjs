@@ -12,9 +12,9 @@ const rt = loadStrideRuntime()
 const sessionId = 'bench-session'
 const results = []
 
-function benchCase(name, fn) {
+async function benchCase(name, fn) {
   const t0 = performance.now()
-  const stats = fn()
+  const stats = await fn()
   const ms = Number((performance.now() - t0).toFixed(3))
   results.push({ name, ms, ...stats })
 }
@@ -87,9 +87,9 @@ try {
   ).join('\n')
   writeFileSync(join(tmpWs, 'src', 'handlers.ts'), bigTs)
 
-  benchCase('phase3-ast-outline-vs-full-read', () => {
+  await benchCase('phase3-ast-outline-vs-full-read', async () => {
     const rawBytes = Buffer.byteLength(bigTs, 'utf8')
-    const outlines = rt.outlineFiles(tmpWs, ['src/handlers.ts'])
+    const outlines = await rt.outlineFiles(tmpWs, ['src/handlers.ts'])
     const compactText = outlines
       .flatMap((it) =>
         it.ok && it.outline

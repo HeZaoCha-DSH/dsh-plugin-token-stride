@@ -6,12 +6,35 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const requireNative = process.argv.includes('--require-native')
+const npmGlobal = process.argv.includes('--npm-global')
 const currentPlatform = `${process.platform}-${process.arch}`
 
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 if (!pkg?.engines?.dsh || !String(pkg.engines.dsh).includes('0.3.')) {
   console.error(`package:check failed: engines.dsh must target 0.3.x, got ${String(pkg?.engines?.dsh)}`)
   process.exit(1)
+}
+
+if (npmGlobal) {
+  const semverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+  const checks = [
+    ['name', typeof pkg.name === 'string' && pkg.name.trim().length > 0],
+    ['version (semver)', typeof pkg.version === 'string' && semverRe.test(pkg.version)],
+    ['description', typeof pkg.description === 'string' && pkg.description.trim().length > 0],
+    ['license', typeof pkg.license === 'string' && pkg.license.trim().length > 0],
+    ['repository.url', typeof pkg?.repository?.url === 'string' && pkg.repository.url.trim().length > 0],
+    ['homepage', typeof pkg.homepage === 'string' && pkg.homepage.startsWith('https://')],
+    ['bugs.url', typeof pkg?.bugs?.url === 'string' && pkg.bugs.url.startsWith('https://')],
+    ['keywords', Array.isArray(pkg.keywords) && pkg.keywords.length > 0],
+    ['publishConfig.access === "public"', pkg?.publishConfig?.access === 'public'],
+    ['no hardcoded private publishConfig.registry', !('registry' in (pkg?.publishConfig ?? {}))],
+  ]
+  for (const [label, ok] of checks) {
+    if (!ok) {
+      console.error(`package:check --npm-global failed: ${label}`)
+      process.exit(1)
+    }
+  }
 }
 
 for (const localeFile of ['locale/en.json', 'locale/zh.json']) {
@@ -42,6 +65,7 @@ const requiredEntries = [
   'locale/zh.json',
   'icon.svg',
   'package.json',
+  ...(npmGlobal ? ['README.md', 'LICENSE'] : []),
   ...(requireNative ? [`native/${currentPlatform}/stride_core.node`] : []),
 ]
 
@@ -61,4 +85,4 @@ for (const line of packedFiles) {
   }
 }
 
-console.log(`package:check ok (${requiredEntries.length} required entries verified)`)
+console.log(`package:check ok (${requiredEntries.length} required entries verified${npmGlobal ? ', npm-global ready' : ''})`)
