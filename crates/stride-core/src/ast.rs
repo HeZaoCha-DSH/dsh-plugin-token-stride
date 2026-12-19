@@ -339,9 +339,14 @@ fn parse_decl_header(language: &str, trimmed: &str) -> Option<(&'static str, Str
                 ("trait ", "trait"),
                 ("mod ", "mod"),
                 ("impl ", "impl"),
+                ("impl<", "impl"),
             ] {
                 if let Some(after) = rest.strip_prefix(prefix) {
-                    let clean = after.trim_start_matches('<');
+                    let clean = if prefix == "impl<" {
+                        skip_angle_generics(after)
+                    } else {
+                        after
+                    };
                     let name = take_ident(clean)?;
                     return Some((kind, name));
                 }
@@ -378,6 +383,21 @@ fn parse_decl_header(language: &str, trimmed: &str) -> Option<(&'static str, Str
         }
         _ => None,
     }
+}
+
+fn skip_angle_generics(after_open: &str) -> &str {
+    let mut depth = 1usize;
+    for (idx, ch) in after_open.char_indices() {
+        if ch == '<' {
+            depth += 1;
+        } else if ch == '>' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return after_open[idx + 1..].trim_start();
+            }
+        }
+    }
+    after_open.trim_start()
 }
 
 fn take_ident(s: &str) -> Option<String> {

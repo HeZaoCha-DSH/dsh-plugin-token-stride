@@ -293,6 +293,14 @@ export function loadStrideRuntime(addonPath?: string): StrideRuntimeClient {
   const require = createRequire(import.meta.url)
   const root = fileURLToPath(new URL('..', import.meta.url))
   const resolved = addonPath ?? join(root, 'native', `${process.platform}-${process.arch}`, 'stride_core.node')
-  const mod = require(resolved) as { StrideRuntime: new () => RawStrideRuntime }
+  let mod: { StrideRuntime: new () => RawStrideRuntime }
+  try {
+    mod = require(resolved) as { StrideRuntime: new () => RawStrideRuntime }
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    throw new Error(
+      `dsh-token-stride: failed to load native addon for ${process.platform}-${process.arch} at "${resolved}" (${detail}). Run "pnpm build:native" to build it for this platform.`,
+    )
+  }
   return new StrideRuntimeClient(new mod.StrideRuntime())
 }
