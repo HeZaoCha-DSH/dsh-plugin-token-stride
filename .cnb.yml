@@ -133,9 +133,11 @@ $:
             TMP_NPMRC="$(mktemp)"
             trap 'rm -f "$TMP_NPMRC"' EXIT
             printf "registry=%s\n%s\nalways-auth=true\n" "$REGISTRY" "$AUTH_HOST" > "$TMP_NPMRC"
-            npm publish --userconfig "$TMP_NPMRC" --registry "$REGISTRY" --access public
+            npm publish --ignore-scripts --userconfig "$TMP_NPMRC" --registry "$REGISTRY" --access public
             echo "Published dsh-token-stride@${CNB_BRANCH} to ${REGISTRY}"
         - name: publish package to global npmjs.org
+          imports:
+            - https://cnb.cool/he.zaocha/Harness-Agent/secrets/-/blob/main/npm.yml
           script: |
             set -eu
             case "${CNB_BRANCH:-}" in
@@ -143,16 +145,11 @@ $:
               *) exit 0 ;;
             esac
             if [ -z "${NPM_TOKEN:-}" ]; then
-              if [ "${REQUIRE_NPM_PUBLISH:-0}" = "1" ]; then
-                echo "ERROR: REQUIRE_NPM_PUBLISH=1 but NPM_TOKEN is not set in CNB secrets."
-                exit 1
-              fi
-              echo "SKIP: NPM_TOKEN not configured in CNB secrets."
-              echo "To enable global npmjs.org auto-publish, add an automation token secret named NPM_TOKEN in CNB repository settings."
-              exit 0
+              echo "ERROR: NPM_TOKEN is empty in https://cnb.cool/he.zaocha/Harness-Agent/secrets/-/blob/main/npm.yml"
+              exit 1
             fi
             TMP_NPMRC="$(mktemp)"
             trap 'rm -f "$TMP_NPMRC"' EXIT
-            printf "//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n" "$NPM_TOKEN" > "$TMP_NPMRC"
-            npm publish --userconfig "$TMP_NPMRC" --registry https://registry.npmjs.org/ --access public
+            printf "registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\nalways-auth=true\n" "$NPM_TOKEN" > "$TMP_NPMRC"
+            npm publish --ignore-scripts --userconfig "$TMP_NPMRC" --registry https://registry.npmjs.org/ --access public
             echo "Published https://www.npmjs.com/package/dsh-token-stride (${CNB_BRANCH})"
