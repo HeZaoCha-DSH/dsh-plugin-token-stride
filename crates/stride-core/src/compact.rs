@@ -162,12 +162,12 @@ pub fn clean_terminal_text(raw: &str) -> String {
     let mut repeat_count: usize = 0;
 
     for raw_line in stripped.split('\n') {
-        let line = match raw_line.rfind('\r') {
-            Some(pos) => &raw_line[pos + 1..],
-            None => raw_line,
+        let no_crlf = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let line = match no_crlf.rfind('\r') {
+            Some(pos) => &no_crlf[pos + 1..],
+            None => no_crlf,
         };
-        let trimmed_end = line.trim_end_matches('\r');
-        if prev_line.as_deref() == Some(trimmed_end) {
+        if prev_line.as_deref() == Some(line) {
             repeat_count += 1;
             continue;
         }
@@ -175,8 +175,8 @@ pub fn clean_terminal_text(raw: &str) -> String {
             cleaned_lines.push(format!("... [repeated {repeat_count} more times]"));
             repeat_count = 0;
         }
-        cleaned_lines.push(trimmed_end.to_owned());
-        prev_line = Some(trimmed_end.to_owned());
+        cleaned_lines.push(line.to_owned());
+        prev_line = Some(line.to_owned());
     }
     if repeat_count > 0 {
         cleaned_lines.push(format!("... [repeated {repeat_count} more times]"));
@@ -229,7 +229,8 @@ pub fn compact_shell_output(
     let budget = max_bytes.max(512);
 
     if cleaned.len() <= budget {
-        let compacted = cleaned.len() < raw_bytes;
+        let normalized = raw.replace("\r\n", "\n");
+        let compacted = cleaned != normalized && cleaned.len() < raw_bytes;
         return CompactResult {
             compacted,
             kind: "shell-clean".to_owned(),
@@ -382,8 +383,18 @@ fn head_tail_slice(text: &str, budget: usize) -> String {
     }
     let head_budget = budget * 2 / 5;
     let tail_budget = budget.saturating_sub(head_budget).saturating_sub(64);
-    let head = truncate_utf8(text, head_budget);
-    let tail = tail_utf8(text, tail_budget);
+    let mut head = truncate_utf8(text, head_budget);
+    if let Some(last_nl) = head.rfind('\n')
+        && last_nl >= head.len() / 2
+    {
+        head = &head[..last_nl];
+    }
+    let mut tail = tail_utf8(text, tail_budget);
+    if let Some(first_nl) = tail.find('\n')
+        && first_nl <= tail.len() / 2
+    {
+        tail = &tail[first_nl + 1..];
+    }
     let omitted = text.len().saturating_sub(head.len() + tail.len());
     format!("{head}\n... [omitted {omitted} bytes] ...\n{tail}")
 }
@@ -596,5 +607,46 @@ mod tests {
         assert!(res.compacted_bytes < res.raw_bytes / 5);
         assert!(res.text.contains("Array<"));
         assert!(res.ref_id.is_some());
+    }
+
+    #[test]
+    fn preserves_windows_crlf_and_collapses_progress_cr() {
+        let mut store = RefStore::new();
+        let win_out = "第一行：构建开始\r\n第二行：编译通过\r\n第三行：全部完成\r\n";
+        let res = compact_shell_output(&mut store, "s1", win_out, 4096);
+        assert!(!res.compacted);
+        assert!(res.text.contains("第一行：构建开始"));
+        assert!(res.text.contains("第二行：编译通过"));
+        assert!(res.text.contains("第三行：全部完成"));
+        assert!(!res.text.contains("repeated"));
+
+        let progress = "downloading 10%\rdownloading 55%\rdownloading 100%\r\ndone\r\n";
+        let cleaned = clean_terminal_text(progress);
+        assert_eq!(cleaned, "downloading 100%\ndone\n");
+    }
+
+    #[test]
+    fn head_tail_aligns_cjk_line_boundaries() {
+        let lines: Vec<String> = (0..120)
+            .map(|i| format!("中文日志行_{i:03}：处理用户请求并生成报告内容"))
+            .collect();
+        let big = lines.join("\n");
+        let sliced = head_tail_slice(&big, 600);
+        assert!(!sliced.contains('\u{FFFD}'));
+        let parts: Vec<&str> = sliced.split("\n... [omitted ").collect();
+        assert_eq!(parts.len(), 2);
+        let head_last = parts[0].lines().last().unwrap_or("");
+        assert!(
+            head_last.starts_with("中文日志行_")
+                && head_last.ends_with("处理用户请求并生成报告内容"),
+            "head should end on a full line, got: {head_last}"
+        );
+        let tail_after = parts[1].split_once("] ...\n").map(|(_, t)| t).unwrap_or("");
+        let tail_first = tail_after.lines().next().unwrap_or("");
+        assert!(
+            tail_first.starts_with("中文日志行_")
+                && tail_first.ends_with("处理用户请求并生成报告内容"),
+            "tail should start on a full line, got: {tail_first}"
+        );
     }
 }

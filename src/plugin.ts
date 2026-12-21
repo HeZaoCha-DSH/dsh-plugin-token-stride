@@ -186,22 +186,25 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         keyword: { type: 'string', description: 'Optional case-insensitive line filter.' },
       },
     },
-    output: {
-      schema: {
-        type: 'object',
-        properties: {
-          found: { type: 'boolean' },
-          text: { type: 'string' },
-          totalLines: { type: 'integer' },
-          returnedLines: { type: 'integer' },
-          nextOffset: { type: 'integer' },
-          complete: { type: 'boolean' },
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            found: { type: 'boolean' },
+            text: { type: 'string' },
+            totalLines: { type: 'integer' },
+            returnedLines: { type: 'integer' },
+            nextOffset: { type: 'integer' },
+            complete: { type: 'boolean' },
+          },
+        },
+        render(_args, value) {
+          const v = (value ?? {}) as { found?: boolean; text?: string; totalLines?: number; returnedLines?: number; nextOffset?: number | null; complete?: boolean }
+          if (!v.found) return [{ type: 'text', text: v.text ?? 'Reference not found.' }]
+          const status = v.complete ? 'complete' : `nextOffset=${v.nextOffset ?? ''}`
+          return [{ type: 'text', text: `[stride_read_ref] returned=${v.returnedLines ?? 0}/${v.totalLines ?? 0} lines (${status})\n${v.text ?? ''}` }]
         },
       },
-      render(_args, value) {
-        return [{ type: 'text', text: JSON.stringify(value) }]
-      },
-    },
     async execute(rawArgs: unknown, exec) {
       const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
       const sessionId = exec?.agent?.session?.id ?? 'default'
@@ -220,7 +223,49 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
     output: {
       schema: { type: 'object', additionalProperties: true },
       render(_args, value) {
-        return [{ type: 'text', text: JSON.stringify(value) }]
+        const v = (value ?? {}) as {
+          sessionId?: string
+          message?: string
+          runtime?: { backend?: string; platform?: string; abiVersion?: number }
+          llmSteps?: number
+          inputTokens?: number
+          cachedTokens?: number
+          outputTokens?: number
+          cacheHitRatio?: number
+          totalToolCalls?: number
+          totalToolErrors?: number
+          totalToolMs?: number
+          rawOutputBytes?: number
+          compactedOutputBytes?: number
+          bytesSaved?: number
+          topToolsByBytes?: { tool: string; calls: number; rawBytes: number; compactedBytes: number; totalMs: number }[]
+        }
+        const rtLine = v.runtime
+          ? `Runtime: ${v.runtime.backend ?? 'unknown'} (${v.runtime.platform ?? 'unknown'}, ABI v${v.runtime.abiVersion ?? '?'})`
+          : 'Runtime: unknown'
+        if (v.message && !v.llmSteps && !v.totalToolCalls) {
+          return [{ type: 'text', text: `=== token-stride telemetry (${v.sessionId ?? 'default'}) ===\n${rtLine}\n${v.message}` }]
+        }
+        const rawB = v.rawOutputBytes ?? 0
+        const outB = v.compactedOutputBytes ?? 0
+        const savedB = v.bytesSaved ?? 0
+        const savedPct = rawB > 0 ? ((savedB / rawB) * 100).toFixed(1) : '0.0'
+        const cachePct = ((v.cacheHitRatio ?? 0) * 100).toFixed(1)
+        const lines = [
+          `=== token-stride telemetry (${v.sessionId ?? 'default'}) ===`,
+          rtLine,
+          `LLM: steps=${v.llmSteps ?? 0}, input=${v.inputTokens ?? 0}, cached=${v.cachedTokens ?? 0} (${cachePct}%), output=${v.outputTokens ?? 0}`,
+          `Tools: calls=${v.totalToolCalls ?? 0}, errors=${v.totalToolErrors ?? 0}, totalMs=${v.totalToolMs ?? 0}`,
+          `Output: ${rawB}B -> ${outB}B (saved ${savedB}B / ${savedPct}%)`,
+        ]
+        const top = v.topToolsByBytes ?? []
+        if (top.length > 0) {
+          lines.push('Top tools by bytes:')
+          for (const t of top) {
+            lines.push(`  - ${t.tool}: calls=${t.calls}, ${t.rawBytes}B -> ${t.compactedBytes}B, ${t.totalMs}ms`)
+          }
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
       },
     },
     async execute(_rawArgs: unknown, exec) {
@@ -247,7 +292,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
       output: {
         schema: { type: 'object', additionalProperties: true },
         render(_args, value) {
-          return [{ type: 'text', text: JSON.stringify(value) }]
+          return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
         },
       },
       async execute(rawArgs: unknown, exec) {
@@ -340,7 +385,16 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
       output: {
         schema: { type: 'object', additionalProperties: true },
         render(_args, value) {
-          return [{ type: 'text', text: JSON.stringify(value) }]
+          const v = (value ?? {}) as { path?: string; revision?: string; found?: { name: string; kind: string; startLine: number; endLine: number; code: string }[]; missing?: string[] }
+          const lines: string[] = [`=== ${v.path ?? '<unknown>'} (rev=${v.revision ?? ''}) ===`]
+          for (const sym of v.found ?? []) {
+            lines.push(`--- ${sym.kind} ${sym.name} (L${sym.startLine}-${sym.endLine}) ---`)
+            lines.push(sym.code.replace(/\n$/, ''))
+          }
+          if (v.missing && v.missing.length > 0) {
+            lines.push(`Missing symbols: ${v.missing.join(', ')}`)
+          }
+          return [{ type: 'text', text: lines.join('\n') }]
         },
       },
       async execute(rawArgs: unknown, exec) {
@@ -368,7 +422,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
       output: {
         schema: { type: 'object', additionalProperties: true },
         render(_args, value) {
-          return [{ type: 'text', text: JSON.stringify(value) }]
+          return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
         },
       },
       async execute(rawArgs: unknown, exec) {
@@ -396,7 +450,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
       output: {
         schema: { type: 'object', additionalProperties: true },
         render(_args, value) {
-          return [{ type: 'text', text: JSON.stringify(value) }]
+          return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
         },
       },
       async execute(rawArgs: unknown, exec) {
@@ -422,7 +476,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
       output: {
         schema: { type: 'object', additionalProperties: true },
         render(_args, value) {
-          return [{ type: 'text', text: JSON.stringify(value) }]
+          return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
         },
       },
       async execute(rawArgs: unknown, exec) {

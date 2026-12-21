@@ -342,4 +342,65 @@ describe('v1.1.0 Security, Stability & Performance Hardening', () => {
     expect(ok.appliedFiles).toBe(1)
     expect(rt.abiVersion()).toBe(5)
   })
+
+  it('preserves Windows CRLF Chinese shell lines and renders readable multi-line telemetry/ref outputs', () => {
+    const rt = makeRuntime()
+    const winOut = '第一行：构建开始\r\n第二行：编译通过\r\n第三行：全部完成\r\n'
+    const res = rt.compactShell('s-crlf', winOut, 4096)
+    expect(res.compacted).toBe(false)
+    expect(res.text).toContain('第一行：构建开始')
+    expect(res.text).toContain('第二行：编译通过')
+    expect(res.text).toContain('第三行：全部完成')
+    expect(res.text).not.toContain('repeated')
+
+    const registered = new Map<string, { output: { render: (a: unknown, v: unknown) => { type: string; text: string }[] } }>()
+    const fakeCtx = {
+      get(service: string) {
+        if (service === 'tools') {
+          return {
+            register(def: { name: string; output: { render: (a: unknown, v: unknown) => { type: string; text: string }[] } }) {
+              registered.set(def.name, def)
+              return () => {}
+            },
+          }
+        }
+        return undefined
+      },
+      on() {
+        return () => {}
+      },
+      effect() {},
+    }
+    applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+    const telText = registered.get('stride_telemetry')!.output.render(
+      {},
+      {
+        sessionId: 's-ui',
+        runtime: { backend: 'native', platform: 'win32-x64', abiVersion: 5 },
+        llmSteps: 2,
+        inputTokens: 1000,
+        cachedTokens: 600,
+        outputTokens: 120,
+        cacheHitRatio: 0.6,
+        totalToolCalls: 3,
+        totalToolErrors: 0,
+        totalToolMs: 45,
+        rawOutputBytes: 10000,
+        compactedOutputBytes: 1000,
+        bytesSaved: 9000,
+        topToolsByBytes: [{ tool: 'pwsh', calls: 2, rawBytes: 9000, compactedBytes: 900, totalMs: 30 }],
+      },
+    )[0]?.text ?? ''
+    expect(telText).toContain('=== token-stride telemetry (s-ui) ===')
+    expect(telText).toContain('Runtime: native (win32-x64, ABI v5)')
+    expect(telText).toContain('Output: 10000B -> 1000B (saved 9000B / 90.0%)')
+    expect(telText).toContain('\n')
+
+    const refText = registered.get('stride_read_ref')!.output.render(
+      {},
+      { found: true, text: '1 | 中文第一行\n2 | 中文第二行', totalLines: 2, returnedLines: 2, nextOffset: null, complete: true },
+    )[0]?.text ?? ''
+    expect(refText).toContain('[stride_read_ref] returned=2/2 lines (complete)\n1 | 中文第一行\n2 | 中文第二行')
+    expect(refText).not.toContain('\\n')
+  })
 })

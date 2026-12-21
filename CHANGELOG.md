@@ -4,6 +4,16 @@ All notable changes to `dsh-token-stride` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] - 2026-12-21
+
+### Fixed
+- **Critical**: Fixed `clean_terminal_text` in `crates/stride-core/src/compact.rs` stripping every Windows `\r\n` shell line to empty text (trailing `\r` is now removed before checking mid-line `\r` progress overwrites), and ensured short outputs normalized only for `\r\n` -> `\n` are not reported as `compacted: true`.
+- Aligned `head_tail_slice` (Rust) and `compactShellJson` head truncation (JS fallback) to newline boundaries so multi-byte CJK logs break cleanly on full lines.
+- Hardened `src/fallback-runtime.ts` to strip OSC escape sequences (`\x1b]...\x07` / `\x1b\\`), slice strings by Unicode code points (preventing split Emoji surrogate pairs), and decode files with strict `TextDecoder('utf-8', { fatal: true })` (returning `ERR_INVALID_ENCODING` instead of silent `U+FFFD` mojibake).
+
+### Changed
+- Upgraded `stride_telemetry`, `stride_read_ref`, `stride_read_symbol`, `stride_context_pack`, `stride_batch_read`, `stride_batch_edit`, and `stride_dispatch` `output.render()` formatting to clean multi-line UTF-8 output instead of single-line escaped JSON.
+
 ## [1.3.1] - 2026-12-21
 
 ### Security
