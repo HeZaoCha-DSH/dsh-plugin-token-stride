@@ -47,14 +47,27 @@ $:
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets --locked -- -D warnings
             cargo test --workspace --locked
-        - name: build multi-platform native addons and typescript
+        - name: build linux-x64 native addon
           script: |
             set -eu
             export PATH="$HOME/.cargo/bin:$PATH"
             node scripts/build-native.mjs
-            node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
+        - name: build win32-x64 native addon (cargo-xwin)
+          script: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            export XWIN_ACCEPT_LICENSE=1
+            export XWIN_ARCH=x86_64
+            timeout 300 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
+        - name: build linux-arm64 native addon
+          script: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc node scripts/build-native.mjs --target aarch64-unknown-linux-gnu
             ls -lh native/*/stride_core.node
+        - name: build ts and check
+          script: |
+            set -eu
             pnpm build:ts
             pnpm typecheck
             pnpm lint
@@ -104,7 +117,7 @@ $:
             cargo clippy --workspace --all-targets --locked -- -D warnings
             cargo test --workspace --locked
             node scripts/build-native.mjs
-            node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
+            XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 timeout 300 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc node scripts/build-native.mjs --target aarch64-unknown-linux-gnu
             ls -lh native/*/stride_core.node
             pnpm build:ts
@@ -165,7 +178,7 @@ $:
             cargo clippy --workspace --all-targets --locked -- -D warnings
             cargo test --workspace --locked
             node scripts/build-native.mjs
-            node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
+            XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 timeout 300 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc node scripts/build-native.mjs --target aarch64-unknown-linux-gnu
             ls -lh native/*/stride_core.node
             pnpm build:ts

@@ -68,14 +68,15 @@ const cargoArgs = [
   crateManifest,
   '--package',
   'stride-napi',
+  ...(useXwin ? ['--xwin-arch', 'x86_64'] : []),
   ...(rustTarget ? ['--target', rustTarget] : []),
   ...(profile === 'release' ? ['--release'] : []),
   ...(locked ? ['--locked'] : []),
 ]
 
 const cargo = process.env.CARGO ?? 'cargo'
-const env = useXwin ? { ...process.env, XWIN_ACCEPT_LICENSE: 'yes' } : process.env
-const build = spawnSync(cargo, cargoArgs, { cwd: root, stdio: 'inherit', env })
+const env = useXwin ? { ...process.env, XWIN_ACCEPT_LICENSE: '1', XWIN_ARCH: 'x86_64' } : process.env
+const build = spawnSync(cargo, cargoArgs, { cwd: root, stdio: ['ignore', 'inherit', 'inherit'], env })
 if (build.error !== undefined) {
   console.error(`build:native failed to start cargo: ${build.error.message}`)
   process.exit(1)
