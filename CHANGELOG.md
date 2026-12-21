@@ -4,6 +4,12 @@ All notable changes to `dsh-token-stride` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.4] - 2026-12-22
+
+### Fixed
+- **Critical (`stride_dispatch`)**: Released active `scopedTools.restrict` allowlist before resolving hidden long-tail tools in `stride_dispatch`, fixing `TOOL_NOT_FOUND` failures for every hidden tool under real DSH scoped tool registries while re-applying restrictions for remaining hidden tools.
+- **Control-Plane Always-Visible Allowlist**: Pinned `skill`, `read_image`, `wait_agent`, `list_agents`, `list_subagent_models`, `job_list`, `job_output`, and `job_kill` into `CORE_TOOLS` across both Rust (`crates/stride-core/src/router.rs`) and JS fallback (`src/fallback-runtime.ts`), and expanded workflow shell trigger keywords (`loop`, `cnb`, `deploy`, `复测`, `验收`, `脚本`, `命令`, `部署`).
+
 ## [1.3.2] - 2026-12-21
 
 ### Fixed
