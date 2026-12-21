@@ -94,9 +94,10 @@ flowchart LR
    - DSH 控制面工具永久位于 `CORE_TOOLS`；检测到 `tools:ptc-only` 自动解除 Native 工具限制。
 6. **冻结结果容错**
    - `tryReplaceTextContent` 检查 `Object.isFrozen(result)` 与 `Object.isFrozen(result.content)`，遇到不可变结果时安全跳过替换。
-7. **发布凭证安全**
-   - `.cnb.yml` 通过临时 `mktemp` 文件写入 `_authToken` 并配合 `trap 'rm -f "$TMP_NPMRC"' EXIT` 即时销毁。
-   - `NPM_TOKEN` 由 CI 秘钥注入在发布 stage 临时提供，严禁写入源码或 Git 配置。
+7. **发布凭证与 CI 供应链安全**
+   - `.cnb.yml` 对所有外部下载二进制（`cargo-xwin v0.25.0`、`cargo-audit v0.23.0`）固定官方 SHA-256 摘要并在解压前执行 `sha256sum -c -` 校验。
+   - 统一安全门禁 `scripts/security-check.mjs` 在 `push` / `pull_request` / `tag_push` 强制执行 `pnpm audit --prod --audit-level=high`、RustSec `cargo audit`、CI SHA-256 校验与生产依赖零安装脚本检查。
+   - `.cnb.yml` 通过临时 `mktemp` 文件写入 `_authToken` 并配合 `trap 'rm -f "$TMP_NPMRC"' EXIT` 即时销毁；`NPM_TOKEN` 由 CI 秘钥注入在发布 stage 临时提供，严禁写入源码或 Git 配置。
 
 ---
 

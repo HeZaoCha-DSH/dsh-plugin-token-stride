@@ -44,6 +44,7 @@ pnpm build:ts
 pnpm typecheck
 pnpm lint
 pnpm docs:check
+pnpm audit:security
 pnpm test
 pnpm bench
 pnpm release:check
@@ -88,7 +89,7 @@ pnpm test:dsh-e2e
 
 - [ ] 已有对应 CNB Issue（编号可追溯）
 - [ ] `package.json`、`Cargo.toml`、`Cargo.lock`、`CHANGELOG.md`、Git tag 版本四者一致
-- [ ] `pnpm docs:check` 与 `pnpm release:check` 均通过（公开文档无私有地址/秘钥路径，`README.md`/`README.en.md` 无失效相对链接，`docs/` 未打入 npm 包）
+- [ ] `pnpm docs:check`、`pnpm audit:security` 与 `pnpm release:check` 均通过（公开文档无私有地址/秘钥路径，`README.md`/`README.en.md` 无失效相对链接，`docs/` 未打入 npm 包，依赖零高危漏洞）
 - [ ] `cargo fmt` / `clippy -D warnings` / `cargo test` / `typecheck` / `lint` / `vitest` / `bench` / `test:dsh-e2e` 均通过
 - [ ] 代码与配置文件中未出现任何明文 Token / 秘钥
 - [ ] CNB `tag_push` 流水线已完成 CNB npm 与全球 npmjs.org 双端发布

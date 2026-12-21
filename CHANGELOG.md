@@ -4,6 +4,12 @@ All notable changes to `dsh-token-stride` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-21
+
+### Security
+- Pinned official SHA-256 digests (`sha256sum -c -`) for external CI binaries (`cargo-xwin v0.25.0` and `cargo-audit v0.23.0`) across `push`, `pull_request`, and `tag_push` pipelines in `.cnb.yml`.
+- Added unified supply-chain gate `scripts/security-check.mjs` (`pnpm audit:security`) enforcing `pnpm audit --prod --audit-level=high`, RustSec `cargo audit`, CI SHA-256 pinning verification, and zero lifecycle install scripts across production npm dependencies.
+
 ## [1.3.0] - 2026-12-21
 
 ### Fixed
