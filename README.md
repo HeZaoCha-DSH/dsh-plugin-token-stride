@@ -1,5 +1,7 @@
 # dsh-token-stride
 
+> **双仓同步开源 / Dual-Repository**: [GitHub (HeZaoCha-DSH/dsh-plugin-token-stride)](https://github.com/HeZaoCha-DSH/dsh-plugin-token-stride) · [CNB 国内高速仓](https://cnb.cool/he.zaocha/Harness-Agent/token-stride) · [npm (dsh-token-stride)](https://www.npmjs.com/package/dsh-token-stride)
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://cnb.cool/he.zaocha/Harness-Agent/token-stride/-/blob/main/LICENSE)
 [![DSH Compatibility](https://img.shields.io/badge/dsh-%5E0.3.0--rc.2-008672.svg)](https://www.npmjs.com/package/dsh-token-stride)
 [![Node](https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933.svg)](https://www.npmjs.com/package/dsh-token-stride)
