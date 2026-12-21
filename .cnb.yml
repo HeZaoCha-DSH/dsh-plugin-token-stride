@@ -1,6 +1,7 @@
 # CNB 云原生构建与双端版本发布流水线（dsh-token-stride）
 # 自动交叉编译 linux-x64、win32-x64（cargo-xwin）、linux-arm64 原生模块
-# 并同时发布至 CNB npm 制品库（CNB_TOKEN）与全球 npmjs.org（NPM_TOKEN secret）
+# 所有外部 CI 二进制均固定官方 SHA-256 摘要校验，并执行 pnpm audit + cargo audit 阻断门禁
+# 发布至 CNB npm 制品库（CNB_TOKEN）与全球 npmjs.org（NPM_TOKEN secret）
 $:
   push:
     - name: ci-multi-platform
@@ -21,18 +22,32 @@ $:
               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
             fi
             rustup target add x86_64-pc-windows-msvc aarch64-unknown-linux-gnu
+            TMP_XWIN=""
+            TMP_AUDIT=""
+            trap 'rm -rf "${TMP_XWIN:-}" "${TMP_AUDIT:-}"' EXIT
             if ! command -v cargo-xwin >/dev/null 2>&1; then
               TMP_XWIN="$(mktemp -d)"
-              trap 'rm -rf "$TMP_XWIN"' EXIT
               curl --proto '=https' --tlsv1.2 -sSfL https://github.com/rust-cross/cargo-xwin/releases/download/v0.25.0/cargo-xwin-v0.25.0.x86_64-unknown-linux-musl.tar.gz -o "$TMP_XWIN/cargo-xwin.tar.gz"
+              echo "0f09f9df77889309550cf868f38172b3adc103f6509078c1130c145fc3016a85  $TMP_XWIN/cargo-xwin.tar.gz" | sha256sum -c -
               tar -xzf "$TMP_XWIN/cargo-xwin.tar.gz" -C "$TMP_XWIN"
               find "$TMP_XWIN" -name cargo-xwin -type f -exec cp {} "$HOME/.cargo/bin/cargo-xwin" \;
               chmod +x "$HOME/.cargo/bin/cargo-xwin"
+              rm -rf "$TMP_XWIN"
+            fi
+            if ! command -v cargo-audit >/dev/null 2>&1; then
+              TMP_AUDIT="$(mktemp -d)"
+              curl --proto '=https' --tlsv1.2 -sSfL https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz -o "$TMP_AUDIT/cargo-audit.tgz"
+              echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  $TMP_AUDIT/cargo-audit.tgz" | sha256sum -c -
+              tar -xzf "$TMP_AUDIT/cargo-audit.tgz" -C "$TMP_AUDIT"
+              find "$TMP_AUDIT" -name cargo-audit -type f -exec cp {} "$HOME/.cargo/bin/cargo-audit" \;
+              chmod +x "$HOME/.cargo/bin/cargo-audit"
+              rm -rf "$TMP_AUDIT"
             fi
             corepack enable
             corepack prepare pnpm@12.5.1 --activate
             rustc --version
             cargo-xwin --version
+            cargo-audit --version
             aarch64-linux-gnu-gcc --version | head -n 1
             node -v
             pnpm -v
@@ -40,13 +55,14 @@ $:
           script: |
             set -eu
             pnpm install --frozen-lockfile
-        - name: rust fmt, clippy and unit tests
+        - name: rust fmt, clippy, unit tests and security audit
           script: |
             set -eu
             export PATH="$HOME/.cargo/bin:$PATH"
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets --locked -- -D warnings
             cargo test --workspace --locked
+            node scripts/security-check.mjs --require-cargo-audit
         - name: build linux-x64 native addon
           script: |
             set -eu
@@ -98,13 +114,26 @@ $:
               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
             fi
             rustup target add x86_64-pc-windows-msvc aarch64-unknown-linux-gnu
+            TMP_XWIN=""
+            TMP_AUDIT=""
+            trap 'rm -rf "${TMP_XWIN:-}" "${TMP_AUDIT:-}"' EXIT
             if ! command -v cargo-xwin >/dev/null 2>&1; then
               TMP_XWIN="$(mktemp -d)"
-              trap 'rm -rf "$TMP_XWIN"' EXIT
               curl --proto '=https' --tlsv1.2 -sSfL https://github.com/rust-cross/cargo-xwin/releases/download/v0.25.0/cargo-xwin-v0.25.0.x86_64-unknown-linux-musl.tar.gz -o "$TMP_XWIN/cargo-xwin.tar.gz"
+              echo "0f09f9df77889309550cf868f38172b3adc103f6509078c1130c145fc3016a85  $TMP_XWIN/cargo-xwin.tar.gz" | sha256sum -c -
               tar -xzf "$TMP_XWIN/cargo-xwin.tar.gz" -C "$TMP_XWIN"
               find "$TMP_XWIN" -name cargo-xwin -type f -exec cp {} "$HOME/.cargo/bin/cargo-xwin" \;
               chmod +x "$HOME/.cargo/bin/cargo-xwin"
+              rm -rf "$TMP_XWIN"
+            fi
+            if ! command -v cargo-audit >/dev/null 2>&1; then
+              TMP_AUDIT="$(mktemp -d)"
+              curl --proto '=https' --tlsv1.2 -sSfL https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz -o "$TMP_AUDIT/cargo-audit.tgz"
+              echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  $TMP_AUDIT/cargo-audit.tgz" | sha256sum -c -
+              tar -xzf "$TMP_AUDIT/cargo-audit.tgz" -C "$TMP_AUDIT"
+              find "$TMP_AUDIT" -name cargo-audit -type f -exec cp {} "$HOME/.cargo/bin/cargo-audit" \;
+              chmod +x "$HOME/.cargo/bin/cargo-audit"
+              rm -rf "$TMP_AUDIT"
             fi
             corepack enable
             corepack prepare pnpm@12.5.1 --activate
@@ -116,6 +145,7 @@ $:
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets --locked -- -D warnings
             cargo test --workspace --locked
+            node scripts/security-check.mjs --require-cargo-audit
             node scripts/build-native.mjs
             XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 timeout 600 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc node scripts/build-native.mjs --target aarch64-unknown-linux-gnu
@@ -159,13 +189,26 @@ $:
               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
             fi
             rustup target add x86_64-pc-windows-msvc aarch64-unknown-linux-gnu
+            TMP_XWIN=""
+            TMP_AUDIT=""
+            trap 'rm -rf "${TMP_XWIN:-}" "${TMP_AUDIT:-}"' EXIT
             if ! command -v cargo-xwin >/dev/null 2>&1; then
               TMP_XWIN="$(mktemp -d)"
-              trap 'rm -rf "$TMP_XWIN"' EXIT
               curl --proto '=https' --tlsv1.2 -sSfL https://github.com/rust-cross/cargo-xwin/releases/download/v0.25.0/cargo-xwin-v0.25.0.x86_64-unknown-linux-musl.tar.gz -o "$TMP_XWIN/cargo-xwin.tar.gz"
+              echo "0f09f9df77889309550cf868f38172b3adc103f6509078c1130c145fc3016a85  $TMP_XWIN/cargo-xwin.tar.gz" | sha256sum -c -
               tar -xzf "$TMP_XWIN/cargo-xwin.tar.gz" -C "$TMP_XWIN"
               find "$TMP_XWIN" -name cargo-xwin -type f -exec cp {} "$HOME/.cargo/bin/cargo-xwin" \;
               chmod +x "$HOME/.cargo/bin/cargo-xwin"
+              rm -rf "$TMP_XWIN"
+            fi
+            if ! command -v cargo-audit >/dev/null 2>&1; then
+              TMP_AUDIT="$(mktemp -d)"
+              curl --proto '=https' --tlsv1.2 -sSfL https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz -o "$TMP_AUDIT/cargo-audit.tgz"
+              echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  $TMP_AUDIT/cargo-audit.tgz" | sha256sum -c -
+              tar -xzf "$TMP_AUDIT/cargo-audit.tgz" -C "$TMP_AUDIT"
+              find "$TMP_AUDIT" -name cargo-audit -type f -exec cp {} "$HOME/.cargo/bin/cargo-audit" \;
+              chmod +x "$HOME/.cargo/bin/cargo-audit"
+              rm -rf "$TMP_AUDIT"
             fi
             corepack enable
             corepack prepare pnpm@12.5.1 --activate
@@ -177,6 +220,7 @@ $:
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets --locked -- -D warnings
             cargo test --workspace --locked
+            node scripts/security-check.mjs --require-cargo-audit
             node scripts/build-native.mjs
             XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 timeout 600 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc node scripts/build-native.mjs --target aarch64-unknown-linux-gnu
