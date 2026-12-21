@@ -118,6 +118,23 @@ describe('zero-crash pure-JS fallback runtime', () => {
       const pack = await rt.contextPack(ws, 'hello', undefined, 1000)
       expect(pack.totalHits).toBe(1)
       expect(pack.files[0]?.path).toBe('src/demo.ts')
+
+      // Strict UTF-8 decoding rejects invalid bytes instead of emitting U+FFFD mojibake.
+      writeFileSync(join(ws, 'src', 'bad.bin'), Buffer.from([0x80, 0xff, 0xfe, 0x41]))
+      const badRes = await rt.outlineFiles(ws, ['src/bad.bin'])
+      expect(badRes[0]?.ok).toBe(false)
+      expect(badRes[0]?.error).toContain('ERR_INVALID_ENCODING')
+
+      // OSC sequences are stripped and Emoji surrogate pairs are never split.
+      const oscOut = `\x1b]0;Window Title\x07${'🚀'.repeat(40)}\n${'✅ pass\r\n'.repeat(80)}`
+      const oscComp = rt.compactShell('osc-s', oscOut, 512)
+      expect(oscComp.text).not.toContain('Window Title')
+      expect(oscComp.text).not.toContain('\uFFFD')
+
+      const emojiDesc = `🚀${'中文'.repeat(30)}${'🎉'.repeat(30)}`
+      const routed = rt.routeTools('hello', [{ name: 'ext_emoji', description: emojiDesc }], [])
+      expect(routed.compactIndex).not.toContain('\uFFFD')
+      expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(routed.compactIndex)).toBe(false)
     } finally {
       rt.dispose()
       rmSync(ws, { recursive: true, force: true })

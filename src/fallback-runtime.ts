@@ -94,6 +94,14 @@ const FNV_PRIME = 0x100000001b3n
 const U64_MASK = 0xffffffffffffffffn
 // oxlint-disable-next-line no-control-regex
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
+// oxlint-disable-next-line no-control-regex
+const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
+
+function sliceCodePoints(text: string, maxChars: number): string {
+  const cps = [...text]
+  return cps.length <= maxChars ? text : cps.slice(0, maxChars).join('')
+}
 
 function fnv1aHex(input: string): string {
   const bytes = Buffer.from(input, 'utf8')
@@ -246,7 +254,12 @@ function readSafeUtf8(
     if (st.size > MAX_READ_BYTES) {
       return { ok: false, error: `IO_ERROR: ${resolved.relPath} exceeds ${MAX_READ_BYTES} bytes limit` }
     }
-    const content = readFileSync(resolved.fullPath, 'utf8')
+    let content: string
+    try {
+      content = UTF8_DECODER.decode(readFileSync(resolved.fullPath))
+    } catch {
+      return { ok: false, error: `ERR_INVALID_ENCODING: ${resolved.relPath} is not valid UTF-8` }
+    }
     return { ok: true, relPath: resolved.relPath, content }
   } catch (err) {
     return { ok: false, error: `IO_ERROR: ${err instanceof Error ? err.message : String(err)}` }
@@ -422,7 +435,7 @@ function extractOutline(path: string, content: string): FileOutline {
       language === 'python' && (trimmed.startsWith('import ') || trimmed.startsWith('from ')) ||
       language === 'go' && trimmed.startsWith('import ')
     ) {
-      if (imports.length < 20) imports.push(trimmed.slice(0, 120))
+      if (imports.length < 20) imports.push(sliceCodePoints(trimmed, 120))
       continue
     }
     const decl = parseDeclHeader(language, trimmed)
@@ -431,7 +444,7 @@ function extractOutline(path: string, content: string): FileOutline {
       symbols.push({
         kind: decl.kind,
         name: decl.name,
-        signature: trimmed.slice(0, 140),
+        signature: sliceCodePoints(trimmed, 140),
         startLine: i + 1,
         endLine: endIdx + 1,
       })
@@ -492,7 +505,10 @@ function levenshtein(a: string, b: string): number {
 
 function summarizeJsonValue(val: unknown, depth: number): unknown {
   if (val === null || val === undefined) return val
-  if (typeof val === 'string') return val.length > 120 ? `${val.slice(0, 119)}…` : val
+  if (typeof val === 'string') {
+    const cps = [...val]
+    return cps.length > 120 ? `${cps.slice(0, 119).join('')}…` : val
+  }
   if (typeof val !== 'object') return val
   if (depth >= 3) return Array.isArray(val) ? `[array(${val.length})]` : '{object}'
   if (Array.isArray(val)) {
@@ -512,7 +528,8 @@ function summarizeJsonValue(val: unknown, depth: number): unknown {
 function slimDescription(raw: string, maxChars: number): string {
   const firstLine = (raw.split(/\r?\n/, 1)[0] ?? '').trim().replaceAll(/\s+/g, ' ')
   const limit = Math.max(24, maxChars)
-  return firstLine.length <= limit ? firstLine : `${firstLine.slice(0, limit - 1)}…`
+  const cps = [...firstLine]
+  return cps.length <= limit ? firstLine : `${cps.slice(0, limit - 1).join('')}…`
 }
 
 export class JsFallbackStrideRuntime implements RawStrideRuntime {
@@ -629,12 +646,19 @@ export class JsFallbackStrideRuntime implements RawStrideRuntime {
       return JSON.stringify({ compacted: false, kind: 'raw', text: raw, rawBytes, compactedBytes: rawBytes, refId: null })
     }
     const cleaned = raw
+      .replaceAll(OSC_RE, '')
       .replaceAll(ANSI_RE, '')
       .split('\n')
       .map((rawLine) => {
         const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
         return line.includes('\r') ? line.slice(line.lastIndexOf('\r') + 1) : line
       })
+    const joinedCleaned = cleaned.join('\n')
+    if (byteLen(joinedCleaned) <= maxBytes) {
+      const normalized = raw.replaceAll('\r\n', '\n')
+      const compacted = joinedCleaned !== normalized && byteLen(joinedCleaned) < rawBytes
+      return JSON.stringify({ compacted, kind: 'shell-clean', text: joinedCleaned, rawBytes, compactedBytes: byteLen(joinedCleaned), refId: null })
+    }
     const refId = this.putRef(sessionId, raw)
     const isTestLog = cleaned.some((l) => /test result:|FAIL|FAILED|passed;|assertion/i.test(l))
     let body: string
@@ -648,7 +672,9 @@ export class JsFallbackStrideRuntime implements RawStrideRuntime {
       kind = 'head-tail'
       const half = Math.max(8, Math.floor((maxBytes - 160) / 2))
       const joined = cleaned.join('\n')
-      const head = truncateUtf8(joined, half)
+      let head = truncateUtf8(joined, half)
+      const lastNl = head.lastIndexOf('\n')
+      if (lastNl >= Math.floor(head.length / 2)) head = head.slice(0, lastNl)
       const tail = cleaned.slice(-20).join('\n')
       body = `[token-stride compacted ${kind}, ${cleaned.length} lines, full output in ${refId}]\n${head}\n... [omitted] ...\n${tail}`
     }

@@ -113,6 +113,11 @@ try {
   const savedPct = ((comp.rawBytes - comp.compactedBytes) / comp.rawBytes) * 100
   if (savedPct < 70) throw new Error(`Expected >=70% compaction savings, got ${savedPct.toFixed(1)}%`)
 
+  const crlfOut = rt.compactShell(sid, '第一行：测试\r\n第二行：通过\r\n', 4096)
+  if (crlfOut.compacted || !crlfOut.text.includes('第一行：测试') || !crlfOut.text.includes('第二行：通过')) {
+    throw new Error(`CRLF preservation failed: ${JSON.stringify(crlfOut)}`)
+  }
+
   const fileText = Array.from({ length: 60 }, (_, i) => `export function fn_${i}(x: number): number { return x + ${i} }`).join('\n')
   rt.dedupRead(sid, 'src/a.ts:1:60', 'c1', fileText, [])
   const dedup = rt.dedupRead(sid, 'src/a.ts:1:60', 'c2', fileText, ['c1'])
