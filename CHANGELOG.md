@@ -4,6 +4,17 @@ All notable changes to `dsh-token-stride` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-21
+
+### Fixed
+- Resolved the missing `native/win32-x64/stride_core.node` startup failure on Windows DSH Desktop by cross-compiling and shipping prebuilt **`win32-x64`**, **`linux-x64`**, and **`linux-arm64`** native addons directly in the npm package.
+
+### Added
+- Zero-dependency pure-TS fallback runtime (`src/fallback-runtime.ts`) automatically engaged when no native addon exists for the current platform (e.g. macOS `darwin-arm64`/`darwin-x64`), preserving identical security boundaries (symlink checks, credential firewall, fail-closed `batchEdit`, DSH control-plane protection).
+- `runtimeInfo()` on `StrideRuntimeClient`, `requireNative` strict option in `loadStrideRuntime`, and `runtime` backend diagnostics (`"native" | "js-fallback"`) in `stride_telemetry`.
+- `--target` / `--xwin` cross-compilation support in `scripts/build-native.mjs` and `--require-multi-native` gate in `scripts/package-check.mjs`.
+- Live registry & native-execution E2E support (`--from-registry` / `--registry`) in `scripts/test-dsh-e2e.mjs` and unit suite `test/fallback.test.ts`.
+
 ## [1.2.3] - 2026-12-20
 
 ### Changed

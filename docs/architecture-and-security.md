@@ -104,7 +104,7 @@ flowchart LR
 
 - **词法/花括号状态机 AST（非 tree-sitter CST）**：为保持 100% 纯 Rust 构建、零 C 编译器跨平台摩擦及 `< 1 ms` 解析延迟，`ast.rs` 使用支持跳过 `//`、`/* */`、`'...'`、`"`、`\` 转义与反引号模板字符串的词法状态机（支持 TS/JS、Rust、Python、Go、JSON）。对于极度复杂的宏或嵌套语法，行号边界可能不如完整 CST 精确。
 - **跨文件非 OS 级事务**：`stride_batch_edit` 对单文件通过“同目录临时文件 + `fs::rename`”原子替换，对多文件通过“全量内存预检”消除绝大多数中途失败；但若在阶段二提交中途遭遇操作系统级 I/O 失败或权限变更，已提交文件不会自动回滚，而是如实返回 `effectState: "partial"` 与 `receipts` 列表。
-- **发行包预置平台**：自动构建环境当前仅编译并打包 `native/linux-x64/stride_core.node`；Windows/macOS 预置二进制暂未纳入自动构建，需用户在本地执行 `pnpm build:native`。
+- **发行包预置平台**：CI 自动交叉编译并打包 **`win32-x64`**、**`linux-x64`** 与 **`linux-arm64`** 三个平台的 `stride_core.node`；未预置平台（如 macOS）自动平滑回退到零依赖纯 JS 运行时（`src/fallback-runtime.ts`，保持同等安全边界），可在本地执行 `pnpm build:native` 启用原生加速。
 - **仓库与包可见性**：源码仓库与 npm 发行包（`https://www.npmjs.com/package/dsh-token-stride`）均面向开源用户公开提供。
 
 返回 [中文首页](../README.md) · 查看 [工具参考](./tools.md) · 查看 [标准化发版 SOP](./release-process.md)

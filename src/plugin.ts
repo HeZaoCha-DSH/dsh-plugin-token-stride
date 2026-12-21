@@ -225,7 +225,9 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
     },
     async execute(_rawArgs: unknown, exec) {
       const sessionId = exec?.agent?.session?.id ?? 'default'
-      return (rt.telemetrySnapshot(sessionId) ?? { sessionId, message: 'No metrics recorded yet.' }) as unknown as Record<string, unknown>
+      const snapshot = rt.telemetrySnapshot(sessionId)
+      const runtime = rt.runtimeInfo()
+      return (snapshot ? { ...snapshot, runtime } : { sessionId, message: 'No metrics recorded yet.', runtime }) as unknown as Record<string, unknown>
     },
   })
 

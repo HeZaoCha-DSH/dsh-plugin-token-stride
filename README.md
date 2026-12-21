@@ -8,7 +8,7 @@
 
 面向 **DeepSeek Harness (`^0.3.0-rc.2`)** 的进程内 **Rust + N-API** 插件：在不改变宿主协议与模型安全边界的前提下，通过输出无损压缩、跨工具增量去重、零回合意图路由、结构化代码情报以及带预检的原子批量编辑，显著降低 Token 消耗并减少工具往返回合。
 
-> **平台支持说明**：当前 npm 发行包仅预置 **`linux-x64`** 原生动态库（`native/linux-x64/stride_core.node`）。Windows 与 macOS 用户请从公开源码仓库执行本地构建（见下文）；若当前平台缺少对应 `.node` 文件，插件会明确报错并提示构建命令，不会静默降级。
+> **平台支持说明**：npm 发行包预置 **`win32-x64`**、**`linux-x64`** 与 **`linux-arm64`** 三个平台的 Rust N-API 原生动态库，开箱即用；其他平台（如 macOS `darwin-arm64` / `darwin-x64`）会自动平滑回退到零依赖纯 JS 运行时（功能与安全边界一致，零崩溃），并可在本地执行 `pnpm build:native` 启用原生加速。当前生效后端可通过 `stride_telemetry` 的 `runtime.backend`（`"native"` 或 `"js-fallback"`）查看。
 
 ---
 
@@ -20,7 +20,7 @@
 - Node.js：`^22.19.0 || >=24.0.0`
 - 本地源码构建额外需要：Rust `>=1.88`（`edition = "2024"`）与 pnpm
 
-### 从 npmjs.org 安装（推荐，Linux x64 开箱即用）
+### 从 npmjs.org 安装（推荐，Windows / Linux 开箱即用）
 
 ```sh
 dsh plugin --profile <name> add dsh-token-stride
@@ -144,8 +144,8 @@ token-stride:
 
 ## 常见问题（FAQ）
 
-1. **Windows / macOS 提示缺少 `stride_core.node` 怎么办？**  
-   npm 包当前仅预置 `linux-x64` 动态库。请在本地克隆源码仓库后执行 `pnpm install --frozen-lockfile && pnpm build` 生成对应平台的 `native/<platform>-<arch>/stride_core.node`。
+1. **macOS / 其他架构缺少预置 `.node` 会导致插件崩溃吗？**  
+   不会。自 `v1.3.0` 起，npm 包已内置 `win32-x64`、`linux-x64`、`linux-arm64` 原生动态库；其他平台会自动回退至纯 JS 运行时，保持相同安全边界。如需原生 Rust 性能，可克隆仓库执行 `pnpm install --frozen-lockfile && pnpm build:native`。
 2. **`stride_read_ref` 查不到较早的 `ref:out-xxx`？**  
    每会话 `RefStore` 采用 FIFO 淘汰，上限为 **64 条引用**或 **32 MiB**（单条最多保存 16 MiB），会话销毁时自动释放。
 3. **`stride_batch_edit` 返回 `POLICY_DENIED`？**  

@@ -69,7 +69,7 @@ pnpm test:dsh-e2e
 - **`push` / `pull_request`**：在 `node:24-bookworm`（Rust `1.88.0` + pnpm `12.5.1`）运行完整质量门禁（含 `pnpm docs:check`）。
 - **`tag_push` (`v*`)**：
   1. 校验 tag 与 `package.json` 版本一致；
-  2. 重跑全部 Rust / TS / 文档 / 基准 / 打包门禁；
+  2. 交叉编译并打包 `linux-x64`、`win32-x64`（`cargo-xwin`）、`linux-arm64` 三个平台的原生动态库，重跑全部 Rust / TS / 文档 / 基准 / 多平台打包门禁（`--require-multi-native --npm-global`）；
   3. 使用 `CNB_TOKEN` 发布到镜像制品库；
   4. 通过 CI 秘钥配置注入的 `NPM_TOKEN` 发布到全球 **`https://registry.npmjs.org/`**（临时 `mktemp` `.npmrc`，退出自动销毁）。
 

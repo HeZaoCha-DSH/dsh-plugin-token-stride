@@ -8,7 +8,7 @@
 
 In-process **Rust + N-API** plugin for **DeepSeek Harness (`^0.3.0-rc.2`)** that cuts token usage and tool round-trips through lossless output compaction, cross-tool incremental read deduplication, zero-turn intent routing, structural code intelligence, and preflighted atomic batch editing.
 
-> **Platform Support**: The published npm tarball currently ships a prebuilt **`linux-x64`** native addon (`native/linux-x64/stride_core.node`) only. On Windows or macOS, build locally from the public repository (see below). If the binary for your platform is missing, the plugin fails loudly with the exact build command instead of silently degrading.
+> **Platform Support**: The npm package ships prebuilt Rust N-API addons for **`win32-x64`**, **`linux-x64`**, and **`linux-arm64`** out of the box. Other platforms (such as macOS `darwin-arm64` / `darwin-x64`) automatically fall back to a zero-dependency pure-JS runtime with identical security boundaries (zero crashes); run `pnpm build:native` locally to enable native acceleration. Check `runtime.backend` (`"native"` or `"js-fallback"`) in `stride_telemetry`.
 
 ---
 
@@ -20,7 +20,7 @@ In-process **Rust + N-API** plugin for **DeepSeek Harness (`^0.3.0-rc.2`)** that
 - Node.js: `^22.19.0 || >=24.0.0`
 - Local source builds additionally require Rust `>=1.88` (`edition = "2024"`) and pnpm
 
-### From npmjs.org (Recommended, Linux x64 ready out of the box)
+### From npmjs.org (Recommended, Windows & Linux ready out of the box)
 
 ```sh
 dsh plugin --profile <name> add dsh-token-stride
@@ -139,8 +139,8 @@ These numbers measure tool output / schema byte reduction, not guaranteed billin
 
 ## FAQ
 
-1. **Missing `stride_core.node` on Windows / macOS?**  
-   The npm package ships only `linux-x64`. Clone the repository and run `pnpm install --frozen-lockfile && pnpm build` to compile `native/<platform>-<arch>/stride_core.node`.
+1. **Will missing `.node` binaries on macOS or other architectures crash DSH?**  
+   No. Since `v1.3.0`, npm ships prebuilt `win32-x64`, `linux-x64`, and `linux-arm64` addons, and other platforms automatically use the pure-JS fallback runtime with identical security boundaries. Clone the repo and run `pnpm install --frozen-lockfile && pnpm build:native` if you want native Rust speed locally.
 2. **Earlier `ref:out-xxx` not found?**  
    `RefStore` uses per-session FIFO eviction capped at **64 entries** or **32 MiB** (16 MiB max per entry) and clears on session disposal.
 3. **`stride_batch_edit` returns `POLICY_DENIED`?**  

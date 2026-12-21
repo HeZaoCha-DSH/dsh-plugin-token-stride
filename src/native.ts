@@ -1,6 +1,22 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { JsFallbackStrideRuntime } from './fallback-runtime.js'
+
+export type RuntimeBackend = 'native' | 'js-fallback'
+
+export interface RuntimeInfo {
+  backend: RuntimeBackend
+  platform: string
+  abiVersion: number
+  addonPath: string
+  fallbackReason?: string
+}
+
+export interface LoadStrideOptions {
+  addonPath?: string
+  requireNative?: boolean
+}
 
 export interface ToolRankEntry {
   tool: string
@@ -192,9 +208,20 @@ function clampU32(value: number): number {
 
 export class StrideRuntimeClient {
   private readonly raw: RawStrideRuntime
+  private readonly info: RuntimeInfo
 
-  constructor(raw: RawStrideRuntime) {
+  constructor(raw: RawStrideRuntime, info?: RuntimeInfo) {
     this.raw = raw
+    this.info = info ?? {
+      backend: 'native',
+      platform: `${process.platform}-${process.arch}`,
+      abiVersion: raw.abiVersion(),
+      addonPath: '',
+    }
+  }
+
+  runtimeInfo(): RuntimeInfo {
+    return { ...this.info }
   }
 
   abiVersion(): number {
@@ -284,18 +311,36 @@ export class StrideRuntimeClient {
   }
 }
 
-export function loadStrideRuntime(addonPath?: string): StrideRuntimeClient {
+export function loadStrideRuntime(optionsOrPath?: string | LoadStrideOptions): StrideRuntimeClient {
+  const opts: LoadStrideOptions =
+    typeof optionsOrPath === 'string' ? { addonPath: optionsOrPath } : (optionsOrPath ?? {})
   const require = createRequire(import.meta.url)
   const root = fileURLToPath(new URL('..', import.meta.url))
-  const resolved = addonPath ?? join(root, 'native', `${process.platform}-${process.arch}`, 'stride_core.node')
-  let mod: { StrideRuntime: new () => RawStrideRuntime }
+  const platform = `${process.platform}-${process.arch}`
+  const resolved = opts.addonPath ?? join(root, 'native', platform, 'stride_core.node')
   try {
-    mod = require(resolved) as { StrideRuntime: new () => RawStrideRuntime }
+    const mod = require(resolved) as { StrideRuntime: new () => RawStrideRuntime }
+    const raw = new mod.StrideRuntime()
+    return new StrideRuntimeClient(raw, {
+      backend: 'native',
+      platform,
+      abiVersion: raw.abiVersion(),
+      addonPath: resolved,
+    })
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err)
-    throw new Error(
-      `dsh-token-stride: failed to load native addon for ${process.platform}-${process.arch} at "${resolved}" (${detail}). Run "pnpm build:native" to build it for this platform.`,
-    )
+    if (opts.requireNative) {
+      throw new Error(
+        `dsh-token-stride: failed to load native addon for ${platform} at "${resolved}" (${detail}). Run "pnpm build:native" to build it for this platform.`,
+      )
+    }
+    const fallback = new JsFallbackStrideRuntime()
+    return new StrideRuntimeClient(fallback, {
+      backend: 'js-fallback',
+      platform,
+      abiVersion: fallback.abiVersion(),
+      addonPath: resolved,
+      fallbackReason: detail,
+    })
   }
-  return new StrideRuntimeClient(new mod.StrideRuntime())
 }

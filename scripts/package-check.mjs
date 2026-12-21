@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const requireNative = process.argv.includes('--require-native')
+const requireMultiNative = process.argv.includes('--require-multi-native')
 const npmGlobal = process.argv.includes('--npm-global')
 const currentPlatform = `${process.platform}-${process.arch}`
+const MULTI_NATIVE_TARGETS = ['linux-x64', 'win32-x64', 'linux-arm64']
 
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 if (!pkg?.engines?.dsh || !String(pkg.engines.dsh).includes('0.3.')) {
@@ -66,7 +68,11 @@ const requiredEntries = [
   'icon.svg',
   'package.json',
   ...(npmGlobal ? ['README.md', 'LICENSE'] : []),
-  ...(requireNative ? [`native/${currentPlatform}/stride_core.node`] : []),
+  ...(requireMultiNative
+    ? MULTI_NATIVE_TARGETS.map((target) => `native/${target}/stride_core.node`)
+    : requireNative
+      ? [`native/${currentPlatform}/stride_core.node`]
+      : []),
 ]
 
 for (const entry of requiredEntries) {

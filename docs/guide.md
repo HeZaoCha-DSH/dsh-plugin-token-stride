@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | DeepSeek Harness (`dsh`) | `^0.3.0-rc.2` | 已在 `0.3.0-rc.4` 完成真实集成与 CLI E2E 验证 |
 | Node.js | `^22.19.0 \|\| >=24.0.0` | 与 `package.json` 的 `engines.node` 一致 |
-| 原生动态库 | `native/<platform>-<arch>/stride_core.node` | npm 包预置 `linux-x64`；其他平台需本地编译 |
+| 原生动态库 | `native/<platform>-<arch>/stride_core.node` | npm 包预置 `win32-x64`、`linux-x64`、`linux-arm64`；其他平台自动回退至纯 JS 运行时 |
 | Rust（仅本地编译时需要） | `>=1.88`（`edition = "2024"`） | 仅 Windows / macOS 或二开构建 `.node` 时需要 |
 
 ---
@@ -23,9 +23,9 @@
 dsh plugin --profile <name> add dsh-token-stride
 ```
 
-### 2.2 Windows / macOS 本地构建
+### 2.2 macOS / 其他平台本地编译原生加速（可选）
 
-由于自动构建节点为 Linux `amd64`，npm 发行包当前仅内置 `native/linux-x64/stride_core.node`。在 Windows 或 macOS 上请按如下步骤从源码构建并安装：
+npm 发行包已内置 **`win32-x64`**、**`linux-x64`** 与 **`linux-arm64`** 原生动态库；其他平台默认自动回退到零依赖纯 JS 运行时（零崩溃、相同安全边界）。如需在 macOS 等平台启用 Rust 原生加速，可按如下步骤构建：
 
 ```sh
 git clone https://cnb.cool/he.zaocha/Harness-Agent/token-stride.git
@@ -154,8 +154,8 @@ token-stride:
 
 ## 5. 常见问题排查（FAQ）
 
-### Q1：报错 `failed to load native addon for win32-x64` 或 `darwin-arm64`？
-npm 发行包当前仅内置 `linux-x64` 的 `stride_core.node`。请在对应系统执行：
+### Q1：macOS / 其他架构缺少预置 `.node` 会崩溃吗？
+不会。自 `v1.3.0` 起，npm 包已内置 `win32-x64`、`linux-x64`、`linux-arm64` 三个平台的 `stride_core.node`；其他平台会自动平滑回退到纯 JS 运行时，可通过 `stride_telemetry` 的 `runtime.backend`（`"native"` / `"js-fallback"`）确认。如需原生加速，请在对应系统执行：
 
 ```sh
 pnpm install --frozen-lockfile
