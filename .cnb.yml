@@ -15,7 +15,7 @@ $:
             set -eu
             export PATH="$HOME/.cargo/bin:$PATH"
             apt-get update
-            apt-get install -y --no-install-recommends lld llvm clang gcc-aarch64-linux-gnu ca-certificates curl tar
+            apt-get install -y --no-install-recommends lld llvm clang gcc-aarch64-linux-gnu libc6-dev-arm64-cross ca-certificates curl tar
             rm -rf /var/lib/apt/lists/*
             if ! command -v cargo >/dev/null 2>&1; then
               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
@@ -58,7 +58,7 @@ $:
             export PATH="$HOME/.cargo/bin:$PATH"
             export XWIN_ACCEPT_LICENSE=1
             export XWIN_ARCH=x86_64
-            timeout 300 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
+            timeout 600 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
         - name: build linux-arm64 native addon
           script: |
             set -eu
@@ -92,7 +92,7 @@ $:
             set -eu
             export PATH="$HOME/.cargo/bin:$PATH"
             apt-get update
-            apt-get install -y --no-install-recommends lld llvm clang gcc-aarch64-linux-gnu ca-certificates curl tar
+            apt-get install -y --no-install-recommends lld llvm clang gcc-aarch64-linux-gnu libc6-dev-arm64-cross ca-certificates curl tar
             rm -rf /var/lib/apt/lists/*
             if ! command -v cargo >/dev/null 2>&1; then
               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
@@ -117,7 +117,7 @@ $:
             cargo clippy --workspace --all-targets --locked -- -D warnings
             cargo test --workspace --locked
             node scripts/build-native.mjs
-            XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 timeout 300 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
+            XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 timeout 600 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc node scripts/build-native.mjs --target aarch64-unknown-linux-gnu
             ls -lh native/*/stride_core.node
             pnpm build:ts
@@ -153,7 +153,7 @@ $:
             set -eu
             export PATH="$HOME/.cargo/bin:$PATH"
             apt-get update
-            apt-get install -y --no-install-recommends lld llvm clang gcc-aarch64-linux-gnu ca-certificates curl tar
+            apt-get install -y --no-install-recommends lld llvm clang gcc-aarch64-linux-gnu libc6-dev-arm64-cross ca-certificates curl tar
             rm -rf /var/lib/apt/lists/*
             if ! command -v cargo >/dev/null 2>&1; then
               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
@@ -178,7 +178,7 @@ $:
             cargo clippy --workspace --all-targets --locked -- -D warnings
             cargo test --workspace --locked
             node scripts/build-native.mjs
-            XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 timeout 300 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
+            XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 timeout 600 node scripts/build-native.mjs --target x86_64-pc-windows-msvc --xwin
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc node scripts/build-native.mjs --target aarch64-unknown-linux-gnu
             ls -lh native/*/stride_core.node
             pnpm build:ts
