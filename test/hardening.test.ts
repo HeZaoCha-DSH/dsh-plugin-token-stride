@@ -403,4 +403,102 @@ describe('v1.1.0 Security, Stability & Performance Hardening', () => {
     expect(refText).toContain('[stride_read_ref] returned=2/2 lines (complete)\n1 | 中文第一行\n2 | 中文第二行')
     expect(refText).not.toContain('\\n')
   })
+
+  it('releases active tools.restrict before stride_dispatch lookup and keeps skill/read_image/agent/job tools always visible', async () => {
+    const rt = makeRuntime()
+    const plan = rt.routeTools(
+      'explain src/tricky.ts',
+      [
+        { name: 'read', description: 'Read file' },
+        { name: 'skill', description: 'Load skill' },
+        { name: 'read_image', description: 'Inspect image' },
+        { name: 'wait_agent', description: 'Wait for subagent' },
+        { name: 'list_agents', description: 'List subagents' },
+        { name: 'job_kill', description: 'Stop background job' },
+        { name: 'jira_create_issue', description: 'Create Jira issue' },
+        { name: 'slack_post', description: 'Post to Slack' },
+      ],
+      [],
+    )
+    for (const alwaysVisible of ['skill', 'read_image', 'wait_agent', 'list_agents', 'job_kill']) {
+      expect(plan.allowTools).toContain(alwaysVisible)
+      expect(plan.hiddenTools).not.toContain(alwaysVisible)
+    }
+    expect(plan.hiddenTools).toContain('jira_create_issue')
+    expect(plan.hiddenTools).toContain('slack_post')
+
+    // Simulate real DSH host where scopedTools.restrict({ allow }) hides tools from toolsService.get(name, agent)
+    const activeAllowRef: { current: Set<string> | null } = { current: null }
+    const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
+    const registered = new Map<string, { name: string; description: string; parameters: unknown; execute: (args: unknown, exec: unknown) => Promise<unknown> }>()
+    const allTools = new Map<string, { name: string; description: string; parameters: unknown; execute: (args: unknown, exec: unknown) => Promise<unknown> }>([
+      ['read', { name: 'read', description: 'Read file', parameters: {}, execute: async () => ({ ok: true }) }],
+      ['jira_create_issue', { name: 'jira_create_issue', description: 'Create Jira issue', parameters: {}, execute: async () => ({ created: 'JIRA-9' }) }],
+      ['slack_post', { name: 'slack_post', description: 'Post to Slack', parameters: {}, execute: async () => ({ posted: true }) }],
+    ])
+
+    const agent = {
+      session: { id: 's-scoped-dispatch' },
+      ctx: {
+        get(service: string) {
+          if (service === 'tools') {
+            return {
+              restrict({ allow }: { allow: string[] }) {
+                activeAllowRef.current = new Set(allow)
+                return () => {
+                  activeAllowRef.current = null
+                }
+              },
+            }
+          }
+          return undefined
+        },
+      },
+    }
+
+    const fakeCtx = {
+      get(service: string) {
+        if (service === 'tools') {
+          return {
+            register(def: { name: string; description: string; parameters: unknown; execute: (args: unknown, exec: unknown) => Promise<unknown> }) {
+              registered.set(def.name, def)
+              allTools.set(def.name, def)
+              return () => registered.delete(def.name)
+            },
+            getAll() {
+              return Array.from(allTools.values()).filter((t) => activeAllowRef.current === null || activeAllowRef.current.has(t.name))
+            },
+            get(name: string) {
+              if (activeAllowRef.current !== null && !activeAllowRef.current.has(name)) return undefined
+              return allTools.get(name)
+            },
+          }
+        }
+        return undefined
+      },
+      on(event: string, fn: (...args: unknown[]) => unknown) {
+        const list = handlers.get(event) ?? []
+        list.push(fn)
+        handlers.set(event, list)
+        return () => {}
+      },
+      effect() {},
+    }
+
+    applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+    for (const h of handlers.get('agent/inbox/claimed') ?? []) {
+      h({ agent, message: '请分析 src/tricky.ts' })
+    }
+    // Both jira_create_issue and slack_post are hidden by activeAllow right now
+    expect(activeAllowRef.current?.has('jira_create_issue')).toBe(false)
+    expect(activeAllowRef.current?.has('slack_post')).toBe(false)
+
+    // stride_dispatch MUST temporarily release restriction, execute jira_create_issue, and keep slack_post restricted!
+    const dispatch = registered.get('stride_dispatch')!
+    const res = (await dispatch.execute({ name: 'jira_create_issue', args: {} }, { agent })) as { ok: boolean; result?: { created: string } }
+    expect(res.ok).toBe(true)
+    expect(res.result?.created).toBe('JIRA-9')
+    expect(activeAllowRef.current?.has('jira_create_issue')).toBe(true)
+    expect(activeAllowRef.current?.has('slack_post')).toBe(false)
+  })
 })

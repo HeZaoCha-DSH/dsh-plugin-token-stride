@@ -21,12 +21,20 @@ pub struct RoutePlan {
 }
 
 const CORE_TOOLS: &[&str] = &[
-    // DSH control-plane & workflow tools must never be hidden (prevents Plan/PTC deadlocks).
+    // DSH control-plane, subagent, job, skill & multimodal inspection tools must never be hidden.
     "run_code",
     "exit_plan_mode",
     "ask_user_question",
     "subagent",
     "subagent_fork",
+    "wait_agent",
+    "list_agents",
+    "list_subagent_models",
+    "skill",
+    "read_image",
+    "job_list",
+    "job_output",
+    "job_kill",
     "todo_write",
     "create_goal",
     "get_goal",
@@ -124,7 +132,8 @@ pub fn route_tools(
         &lower,
         &[
             "test", "build", "cargo", "npm", "pnpm", "vitest", "pytest", "git", "commit", "push",
-            "run", "bench", "clippy", "lint", "测试", "构建", "编译", "运行", "提交", "发布",
+            "run", "bench", "clippy", "lint", "loop", "cnb", "deploy", "测试", "复测", "验收",
+            "构建", "编译", "运行", "提交", "发布", "脚本", "命令", "部署",
         ],
     ) {
         intents.push("shell_test".to_owned());

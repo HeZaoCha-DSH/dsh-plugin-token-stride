@@ -310,12 +310,32 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
           }
         }
 
+        const reapplyRestriction = (): void => {
+          if (state.hiddenTools.size === 0) return
+          try {
+            const scopedTools = (
+              exec?.agent as { ctx?: { get?: (k: string) => unknown } } | undefined
+            )?.ctx?.get?.('tools') as { restrict?: (opts: { allow: string[] }) => () => void } | undefined
+            if (typeof scopedTools?.restrict === 'function') {
+              state.restriction = scopedTools.restrict({ allow: Array.from(state.unlocked) })
+            }
+          } catch {
+            // Fail open if host scope cannot be restricted.
+          }
+        }
+
+        // Release active allowlist restriction before resolving the hidden target tool;
+        // otherwise DSH's scoped toolsService.get(targetName, agent) hides it and returns undefined.
+        state.restriction?.()
+        state.restriction = undefined
         const target = toolsService?.get?.(targetName, exec?.agent)
         if (!target) {
+          reapplyRestriction()
           return { ok: false, error: `TOOL_NOT_FOUND: ${targetName} is not registered in this scope.` }
         }
         state.hiddenTools.delete(targetName)
         state.unlocked.add(targetName)
+        reapplyRestriction()
         try {
           const result = await target.execute(args.args ?? {}, exec)
           return { ok: true, tool: targetName, result } as unknown as Record<string, unknown>

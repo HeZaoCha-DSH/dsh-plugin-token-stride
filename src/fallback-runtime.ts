@@ -53,6 +53,14 @@ const CORE_TOOLS = new Set([
   'ask_user_question',
   'subagent',
   'subagent_fork',
+  'wait_agent',
+  'list_agents',
+  'list_subagent_models',
+  'skill',
+  'read_image',
+  'job_list',
+  'job_output',
+  'job_kill',
   'todo_write',
   'create_goal',
   'get_goal',
@@ -807,7 +815,7 @@ export class JsFallbackStrideRuntime implements RawStrideRuntime {
       intents.push('code_write')
       for (const t of WRITE_TOOLS) targets.add(t)
     }
-    if (hasAny(['test', 'build', 'cargo', 'npm', 'pnpm', 'vitest', 'pytest', 'git', 'commit', 'push', 'run', 'bench', 'clippy', 'lint', '测试', '构建', '编译', '运行', '提交', '发布'])) {
+    if (hasAny(['test', 'build', 'cargo', 'npm', 'pnpm', 'vitest', 'pytest', 'git', 'commit', 'push', 'run', 'bench', 'clippy', 'lint', 'loop', 'cnb', 'deploy', '测试', '复测', '验收', '构建', '编译', '运行', '提交', '发布', '脚本', '命令', '部署'])) {
       intents.push('shell_test')
       for (const t of SHELL_TOOLS) targets.add(t)
     }
