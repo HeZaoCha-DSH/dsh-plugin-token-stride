@@ -40,6 +40,7 @@ interface SessionRouteState {
   unlocked: Set<string>
   hiddenTools: Set<string>
   compactIndex: string
+  lastPrompt: string
   restriction?: (() => void) | undefined
 }
 
@@ -529,9 +530,10 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
                   routesBySession.delete(oldestKey)
                 }
               }
-              state = { unlocked: new Set<string>(), hiddenTools: new Set<string>(), compactIndex: '' }
+              state = { unlocked: new Set<string>(), hiddenTools: new Set<string>(), compactIndex: '', lastPrompt: text }
               routesBySession.set(sessionId, state)
             }
+            state.lastPrompt = text
             // Temporarily release prior restriction to read full available tool list cleanly.
             state.restriction?.()
             state.restriction = undefined
@@ -584,6 +586,47 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
                 },
               ],
             }
+          },
+          { global: true },
+        ),
+      )
+
+      // Guard against companion presets (e.g. dsh-anchored-preset) lifting Turn-1 restrictions
+      // and exposing the full 70+ host tool catalog mid-session: re-clamp cleanly to allowTools.
+      eventDisposers.push(
+        ctx.on(
+          'agent/pre-step',
+          async (payload, next) => {
+            const agent = payload?.agent as
+              | { session?: { id?: string }; ctx?: { get?: (k: string) => unknown } }
+              | undefined
+            const sessionId = agent?.session?.id
+            const state = sessionId ? routesBySession.get(sessionId) : undefined
+            if (state && agent && state.unlocked.size > 0) {
+              const visible = listDescriptors(toolsService, agent)
+              if (visible.length > state.unlocked.size + 4) {
+                state.restriction?.()
+                state.restriction = undefined
+                const fullAvailable = listDescriptors(toolsService, agent)
+                const plan = rt.routeTools(state.lastPrompt || '', fullAvailable, Array.from(state.unlocked))
+                for (const t of plan.allowTools) state.unlocked.add(t)
+                state.hiddenTools = new Set(plan.hiddenTools)
+                state.compactIndex = plan.compactIndex
+                if (plan.hiddenTools.length > 0) {
+                  try {
+                    const scopedTools = agent.ctx?.get?.('tools') as
+                      | { restrict?: (opts: { allow: string[] }) => () => void }
+                      | undefined
+                    if (typeof scopedTools?.restrict === 'function') {
+                      state.restriction = scopedTools.restrict({ allow: plan.allowTools })
+                    }
+                  } catch {
+                    // Fail open if host scope cannot be restricted.
+                  }
+                }
+              }
+            }
+            return next()
           },
           { global: true },
         ),
