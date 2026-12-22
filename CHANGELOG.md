@@ -4,6 +4,11 @@ All notable changes to `dsh-token-stride` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.5] - 2026-12-22
+
+### Fixed
+- **Anchored Mode Post-Promotion Re-Clamp**: Added an `O(1)` `agent/pre-step` guard in `src/plugin.ts` that detects when a companion preset (e.g. `dsh-anchored-preset`) lifts its Turn-1 restriction and exposes the full 70+ host tool catalog mid-session, immediately re-clamping back to the lean `allowTools` catalog (~30–34 tools) instead of leaking 75 tool schemas on every subsequent step.
+
 ## [1.3.4] - 2026-12-22
 
 ### Fixed
