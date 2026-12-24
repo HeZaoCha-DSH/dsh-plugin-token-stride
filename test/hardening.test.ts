@@ -500,5 +500,26 @@ describe('v1.1.0 Security, Stability & Performance Hardening', () => {
     expect(res.result?.created).toBe('JIRA-9')
     expect(activeAllowRef.current?.has('jira_create_issue')).toBe(true)
     expect(activeAllowRef.current?.has('slack_post')).toBe(false)
+
+    // Verify team_task_* / send_message / workflow are always visible in CORE_TOOLS
+    const teamPlan = rt.routeTools(
+      'implement feature',
+      [
+        { name: 'read', description: 'Read file' },
+        { name: 'team_task_create', description: 'Create team task' },
+        { name: 'team_task_list', description: 'List team tasks' },
+        { name: 'team_task_get', description: 'Get team task' },
+        { name: 'team_task_update', description: 'Update team task' },
+        { name: 'send_message', description: 'Send message to agent' },
+        { name: 'workflow', description: 'Run workflow' },
+        { name: 'slack_post', description: 'Post to Slack' },
+      ],
+      [],
+    )
+    for (const t of ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update', 'send_message', 'workflow']) {
+      expect(teamPlan.allowTools).toContain(t)
+      expect(teamPlan.hiddenTools).not.toContain(t)
+    }
+    expect(teamPlan.hiddenTools).toContain('slack_post')
   })
 })

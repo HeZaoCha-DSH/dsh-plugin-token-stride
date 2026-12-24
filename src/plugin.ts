@@ -592,7 +592,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
       )
 
       // Guard against companion presets (e.g. dsh-anchored-preset) lifting Turn-1 restrictions
-      // and exposing the full 70+ host tool catalog mid-session: re-clamp cleanly to allowTools.
+      // or /goal rounds starting without agent/inbox/claimed: clamp 70+ unrouted catalogs cleanly to allowTools.
       eventDisposers.push(
         ctx.on(
           'agent/pre-step',
@@ -601,10 +601,26 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
               | { session?: { id?: string }; ctx?: { get?: (k: string) => unknown } }
               | undefined
             const sessionId = agent?.session?.id
-            const state = sessionId ? routesBySession.get(sessionId) : undefined
-            if (state && agent && state.unlocked.size > 0) {
+            if (sessionId && agent) {
               const visible = listDescriptors(toolsService, agent)
-              if (visible.length > state.unlocked.size + 4) {
+              let state = routesBySession.get(sessionId)
+              const needsInit = !state && visible.length > 38
+              const needsReclamp = Boolean(state && state.unlocked.size > 0 && visible.length > state.unlocked.size + 4)
+              if (needsInit || needsReclamp) {
+                if (!state) {
+                  if (routesBySession.size >= MAX_SESSIONS) {
+                    const oldestKey = routesBySession.keys().next().value
+                    if (oldestKey !== undefined) {
+                      routesBySession.get(oldestKey)?.restriction?.()
+                      routesBySession.delete(oldestKey)
+                    }
+                  }
+                  const msgs = Array.isArray((payload as { messages?: unknown[] })?.messages)
+                    ? ((payload as { messages: unknown[] }).messages.map(extractUserMessageText).filter(Boolean).join('\n'))
+                    : ''
+                  state = { unlocked: new Set<string>(), hiddenTools: new Set<string>(), compactIndex: '', lastPrompt: msgs }
+                  routesBySession.set(sessionId, state)
+                }
                 state.restriction?.()
                 state.restriction = undefined
                 const fullAvailable = listDescriptors(toolsService, agent)

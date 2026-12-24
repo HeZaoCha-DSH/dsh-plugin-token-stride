@@ -4,6 +4,12 @@ All notable changes to `dsh-token-stride` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.6] - 2026-12-24
+
+### Fixed
+- **Team & Workflow Tools Always Visible**: Added `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update`, `send_message`, and `workflow` to `CORE_TOOLS` across both Rust (`crates/stride-core/src/router.rs`) and JS fallback (`src/fallback-runtime.ts`), ensuring Agent Team task boards remain visible when Team Mode is enabled and allowing `dsh-anchored-preset` to detect `inferred_team` accurately on Turn 1.
+- **`/goal` & Unclaimed Pre-Step Auto-Clamp**: Initialized session route state on `agent/pre-step` when an unrouted 39+ tool catalog is detected without a prior `agent/inbox/claimed` user message (e.g. `/goal` rounds), preventing 75-tool schema leaks.
+
 ## [1.3.5] - 2026-12-22
 
 ### Fixed
