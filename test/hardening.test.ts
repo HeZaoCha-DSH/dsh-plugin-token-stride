@@ -522,4 +522,146 @@ describe('v1.1.0 Security, Stability & Performance Hardening', () => {
     }
     expect(teamPlan.hiddenTools).toContain('slack_post')
   })
+
+  it('supports parallel/repeat stride_dispatch, returns TOOL_UNAVAILABLE_IN_SCOPE, protects root session from subagent eviction, and honors fullPowerSessions', async () => {
+    const fpSymbol = Symbol.for('dsh.harness.fullPowerSessions')
+    const rt = makeRuntime()
+    const plan = rt.routeTools(
+      '写一份总结报告',
+      [
+        { name: 'read', description: 'Read' },
+        { name: 'pwsh', description: 'PowerShell' },
+        { name: 'bash', description: 'Bash' },
+        { name: 'write', description: 'Write' },
+        { name: 'edit', description: 'Edit' },
+        { name: 'apply_patch', description: 'Patch' },
+        { name: 'jira_create_issue', description: 'Create Jira issue' },
+      ],
+      [],
+    )
+    for (const core of ['pwsh', 'bash', 'write', 'edit', 'apply_patch']) {
+      expect(plan.allowTools).toContain(core)
+      expect(plan.hiddenTools).not.toContain(core)
+    }
+    expect(plan.hiddenTools).toContain('jira_create_issue')
+
+    const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
+    const registered = new Map<string, { name: string; description: string; parameters: unknown; execute: (args: unknown, exec: unknown) => Promise<unknown> }>()
+    const restrictions = new Map<string, Set<string> | null>()
+    let allowLookup = true
+
+    const allTools = new Map<string, { name: string; description: string; parameters: unknown; execute: (args: unknown, exec: unknown) => Promise<unknown> }>([
+      ['read', { name: 'read', description: 'Read file', parameters: {}, execute: async () => ({ ok: true }) }],
+      ['pwsh', { name: 'pwsh', description: 'Run pwsh', parameters: {}, execute: async () => ({ ok: true }) }],
+      ['jira_create_issue', { name: 'jira_create_issue', description: 'Create Jira', parameters: {}, execute: async (a) => ({ ok: true, a }) }],
+      ['slack_post', { name: 'slack_post', description: 'Post Slack', parameters: {}, execute: async () => ({ ok: true }) }],
+    ])
+
+    const makeAgent = (id: string, isSub = false) => ({
+      session: { id, header: isSub ? { origin: 'subagent', delegationDepth: 1 } : { origin: 'user', delegationDepth: 0 } },
+      ctx: {
+        get(service: string) {
+          if (service === 'tools') {
+            return {
+              restrict({ allow }: { allow: string[] }) {
+                restrictions.set(id, new Set(allow))
+                return () => {
+                  restrictions.set(id, null)
+                }
+              },
+            }
+          }
+          return undefined
+        },
+      },
+    })
+
+    const fakeCtx = {
+      get(service: string) {
+        if (service === 'tools') {
+          return {
+            register(def: { name: string; description: string; parameters: unknown; execute: (args: unknown, exec: unknown) => Promise<unknown> }) {
+              registered.set(def.name, def)
+              allTools.set(def.name, def)
+              return () => registered.delete(def.name)
+            },
+            getAll() {
+              return Array.from(allTools.values())
+            },
+            get(name: string) {
+              if (!allowLookup && name === 'slack_post') return undefined
+              return allTools.get(name)
+            },
+          }
+        }
+        return undefined
+      },
+      on(event: string, fn: (...args: unknown[]) => unknown) {
+        const list = handlers.get(event) ?? []
+        list.push(fn)
+        handlers.set(event, list)
+        return () => {}
+      },
+      effect() {},
+    }
+
+    try {
+      applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+      const rootAgent = makeAgent('s-root-keep', false)
+      for (const h of handlers.get('agent/inbox/claimed') ?? []) {
+        h({ agent: rootAgent, message: '请分析 src/tricky.ts' })
+      }
+      // Spawn 265 subagents (> MAX_SESSIONS=256); root session must NOT be evicted!
+      for (let i = 0; i < 265; i += 1) {
+        const subAgent = makeAgent(`s-sub-${i}`, true)
+        for (const h of handlers.get('agent/inbox/claimed') ?? []) {
+          h({ agent: subAgent, message: 'analyze child task' })
+        }
+      }
+
+      const dispatch = registered.get('stride_dispatch')!
+      // Parallel batch calls to the same hidden tool must both succeed
+      const [p1, p2] = (await Promise.all([
+        dispatch.execute({ name: 'jira_create_issue', args: { id: 1 } }, { agent: rootAgent }),
+        dispatch.execute({ name: 'jira_create_issue', args: { id: 2 } }, { agent: rootAgent }),
+      ])) as [{ ok: boolean }, { ok: boolean }]
+      expect(p1.ok).toBe(true)
+      expect(p2.ok).toBe(true)
+
+      // Unavailable in scope gives explicit non-retryable hint
+      allowLookup = false
+      const unavail = (await dispatch.execute({ name: 'slack_post', args: {} }, { agent: rootAgent })) as { ok: boolean; error: string }
+      expect(unavail.ok).toBe(false)
+      expect(unavail.error).toContain('TOOL_UNAVAILABLE_IN_SCOPE')
+      allowLookup = true
+
+      // Full-Power mode releases tool restriction, skips read dedup, and relaxes shell compaction to >=32KiB
+      const fpMap = new Map<string, { enabled: boolean }>()
+      fpMap.set('s-root-keep', { enabled: true })
+      ;(globalThis as Record<symbol, unknown>)[fpSymbol] = fpMap
+      for (const h of handlers.get('agent/inbox/claimed') ?? []) {
+        h({ agent: rootAgent, message: '继续深入分析' })
+      }
+      expect(restrictions.get('s-root-keep')).toBeNull()
+
+      const payload10k = `${Array.from({ length: 650 }, (_, i) => `step-${i}: status=ok output=verified`).join('\n')}\nDONE`
+      expect(Buffer.byteLength(payload10k, 'utf8')).toBeGreaterThan(8192)
+      const shellRes = { content: [{ type: 'text', text: payload10k }], isError: false }
+      for (const h of handlers.get('tools/result') ?? []) {
+        h({ name: 'pwsh', callId: 'c-fp-sh', agent: rootAgent }, shellRes)
+      }
+      expect(shellRes.content[0]?.text).toBe(payload10k)
+
+      const readPayload = 'export const fullPowerRead = true\n'.repeat(120)
+      const readRes1 = { content: [{ type: 'text', text: readPayload }], isError: false }
+      const readRes2 = { content: [{ type: 'text', text: readPayload }], isError: false }
+      for (const h of handlers.get('tools/result') ?? []) {
+        h({ name: 'read', callId: 'c-fp-r1', agent: rootAgent, args: { path: 'src/fp.ts' } }, readRes1)
+        h({ name: 'read', callId: 'c-fp-r2', agent: rootAgent, args: { path: 'src/fp.ts' } }, readRes2)
+      }
+      expect(readRes2.content[0]?.text).toBe(readPayload)
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[fpSymbol]
+    }
+  })
 })

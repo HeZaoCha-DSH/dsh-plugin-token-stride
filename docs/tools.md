@@ -65,14 +65,14 @@
 | `args` | `object` | 否 | `{}` | 透传给目标工具的参数对象 |
 
 ### 安全约束
-仅允许调用**当前会话 `hiddenTools` 白名单内**的工具；调用成功后会自动将其解锁并迁入 `unlocked`，后续回合可直接调用。
+允许调用**当前会话 `hiddenTools` 或已解锁 `unlocked` 白名单内**的工具（同一回合批量并发或重复调用同一工具均可幂等成功）；首次命中后会自动将其从 `hiddenTools` 迁入 `unlocked`，后续回合亦可直接调用。
 
 ### 错误码
 | 错误前缀 | 含义 |
 | :--- | :--- |
 | `INVALID_TARGET` | 工具名为空或试图递归调用 `stride_dispatch` |
-| `DISPATCH_DENIED` | 目标工具不在当前会话的隐藏长尾索引中 |
-| `TOOL_NOT_FOUND` | 目标工具未在当前作用域注册 |
+| `DISPATCH_DENIED` | 目标工具不在当前会话的隐藏长尾索引或已解锁列表内 |
+| `TOOL_UNAVAILABLE_IN_SCOPE` | 目标工具当前作用域不可用（请勿重复重试，改用已注册核心工具） |
 
 目标工具执行抛错时返回 `{ ok: false, tool, error, parameters }`，便于模型立即修正参数重试。
 

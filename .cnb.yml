@@ -19,7 +19,10 @@ $:
             apt-get install -y --no-install-recommends lld llvm clang gcc-aarch64-linux-gnu libc6-dev-arm64-cross ca-certificates curl tar
             rm -rf /var/lib/apt/lists/*
             if ! command -v cargo >/dev/null 2>&1; then
-              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --profile minimal --component rustfmt,clippy
+            else
+              rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+              rustup default 1.100.1
             fi
             rustup target add x86_64-pc-windows-msvc aarch64-unknown-linux-gnu
             TMP_XWIN=""
@@ -111,7 +114,10 @@ $:
             apt-get install -y --no-install-recommends lld llvm clang gcc-aarch64-linux-gnu libc6-dev-arm64-cross ca-certificates curl tar
             rm -rf /var/lib/apt/lists/*
             if ! command -v cargo >/dev/null 2>&1; then
-              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --profile minimal --component rustfmt,clippy
+            else
+              rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+              rustup default 1.100.1
             fi
             rustup target add x86_64-pc-windows-msvc aarch64-unknown-linux-gnu
             TMP_XWIN=""
@@ -186,7 +192,10 @@ $:
             apt-get install -y --no-install-recommends lld llvm clang gcc-aarch64-linux-gnu libc6-dev-arm64-cross ca-certificates curl tar
             rm -rf /var/lib/apt/lists/*
             if ! command -v cargo >/dev/null 2>&1; then
-              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0 --profile minimal --component rustfmt,clippy
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --profile minimal --component rustfmt,clippy
+            else
+              rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+              rustup default 1.100.1
             fi
             rustup target add x86_64-pc-windows-msvc aarch64-unknown-linux-gnu
             TMP_XWIN=""
@@ -264,3 +273,25 @@ $:
             printf "registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\nalways-auth=true\n" "$NPM_TOKEN" > "$TMP_NPMRC"
             npm publish --ignore-scripts --userconfig "$TMP_NPMRC" --registry https://registry.npmjs.org/ --access public
             echo "Published https://www.npmjs.com/package/dsh-token-stride (${CNB_BRANCH})"
+        - name: sync release branch and tag to GitHub mirror (idempotent)
+          imports:
+            - https://cnb.cool/he.zaocha/Harness-Agent/secrets/-/blob/main/npm.yml
+          script: |
+            set -eu
+            case "${CNB_BRANCH:-}" in
+              v*) ;;
+              *) exit 0 ;;
+            esac
+            if [ -z "${GITHUB_TOKEN:-}" ]; then
+              echo "GITHUB_TOKEN not set in secrets/npm.yml — skipping automatic GitHub mirror sync."
+              exit 0
+            fi
+            TMP_GIT_CFG="$(mktemp)"
+            trap 'rm -f "$TMP_GIT_CFG"' EXIT
+            chmod 600 "$TMP_GIT_CFG"
+            AUTH_B64="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')"
+            printf '[http "https://github.com/"]\n\textraHeader = Authorization: Basic %s\n' "$AUTH_B64" > "$TMP_GIT_CFG"
+            GH_URL="https://github.com/HeZaoCha-DSH/dsh-plugin-token-stride.git"
+            GIT_CONFIG_GLOBAL="$TMP_GIT_CFG" GIT_TERMINAL_PROMPT=0 git push "$GH_URL" "HEAD:refs/heads/main" --force-with-lease || GIT_CONFIG_GLOBAL="$TMP_GIT_CFG" GIT_TERMINAL_PROMPT=0 git push "$GH_URL" "HEAD:refs/heads/main"
+            GIT_CONFIG_GLOBAL="$TMP_GIT_CFG" GIT_TERMINAL_PROMPT=0 git push "$GH_URL" "refs/tags/${CNB_BRANCH}"
+            echo "Synced ${CNB_BRANCH} to https://github.com/HeZaoCha-DSH/dsh-plugin-token-stride"

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
-const MAX_SESSIONS: usize = 32;
+const MAX_SESSIONS: usize = 256;
 const MAX_TOOLS_PER_SESSION: usize = 128;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

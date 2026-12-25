@@ -20,7 +20,7 @@
 
 - DeepSeek Harness：`^0.3.0-rc.2`（已在 `0.3.0-rc.4` 完成真实集成与 CLI 端到端验证）
 - Node.js：`^22.19.0 || >=24.0.0`
-- 本地源码构建额外需要：Rust `>=1.88`（`edition = "2024"`）与 pnpm
+- 本地源码构建额外需要：Rust `>=1.100.1`（`edition = "2024"`）与 pnpm
 
 ### 从 npmjs.org 安装（推荐，Windows / Linux 开箱即用）
 
@@ -139,7 +139,7 @@ token-stride:
 - **Rust 内存与 FFI 安全**：核心库强制 `#![forbid(unsafe_code)]`，工作区启用 `unwrap_used = "deny"`，所有 N-API 入口经 `std::panic::catch_unwind` 保护。
 - **Fail-Closed 沙箱策略**：`stride_batch_edit` 仅在宿主 `sandboxPolicy` 明确为 `workspace-write` 或 `danger-full-access` 时允许写入。
 - **路径与凭证防火墙**：逐级检查祖先目录与目标 symlink，提交前再次复检（缓解 TOCTOU）；拦截 `.env*`、`.npmrc`、`.netrc`、`.pypirc`、`.git-credentials`、`kubeconfig`、`.aws/`、`.ssh/`、`*.pem`/`*.key`/`*.pfx`/`*.p12`/`*.jks`、`id_rsa`、`id_ed25519`、`credentials.json`、`secrets.json`。
-- **控制面与 PTC 兼容**：DSH 控制面工具（`run_code`、`exit_plan_mode`、`ask_user_question`、`subagent` 等）永久保留不被隐藏；检测到 `tools:ptc-only` 自动解除 Native 工具限制。
+- **控制面与满血模式兼容**：DSH 控制面与核心读写执行工具（`run_code`、`exit_plan_mode`、`ask_user_question`、`subagent`、`bash`、`pwsh`、`write`、`edit`、`apply_patch` 等）永久保留不被隐藏；检测到 `tools:ptc-only` 或跨插件满血模式（`Symbol.for('dsh.harness.fullPowerSessions')`）时自动解除工具限制、关闭只读去重并将压缩阈值放宽至 `32 KiB`。
 - **能力边界**：代码大纲采用纯 Rust 词法/花括号状态机（支持 TS/JS、Rust、Python、Go、JSON，零 C 依赖、`< 1 ms` 解析延迟），并非完整 `tree-sitter` CST；跨文件写入为全量预检 + 单文件原子替换，而非 OS 级多文件事务。
 
 ---

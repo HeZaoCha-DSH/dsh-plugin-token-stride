@@ -46,10 +46,17 @@ const CORE_TOOLS: &[&str] = &[
     "get_goal",
     "update_goal",
     "present",
-    // Core read/search + stride tools
+    // Core read/search/edit/shell + stride tools
     "read",
     "glob",
     "grep",
+    "write",
+    "edit",
+    "apply_patch",
+    "bash",
+    "pwsh",
+    "shell",
+    "run_command",
     "ops_inspect_local_file",
     "ops_glob",
     "ops_grep",
@@ -306,5 +313,44 @@ mod tests {
         assert!(r2.allow_tools.contains(&"ops_bash".to_owned()));
         assert!(r2.allow_tools.contains(&"jira_create_ticket".to_owned()));
         assert!(r2.hidden_tools.contains(&"slack_post_message".to_owned()));
+    }
+
+    #[test]
+    fn pins_builtin_execution_and_editing_tools_on_report_prompt() {
+        let tools = vec![
+            ToolDescriptor {
+                name: "pwsh".into(),
+                description: "Run PowerShell".into(),
+            },
+            ToolDescriptor {
+                name: "bash".into(),
+                description: "Run bash".into(),
+            },
+            ToolDescriptor {
+                name: "write".into(),
+                description: "Write file".into(),
+            },
+            ToolDescriptor {
+                name: "edit".into(),
+                description: "Edit file".into(),
+            },
+            ToolDescriptor {
+                name: "apply_patch".into(),
+                description: "Patch file".into(),
+            },
+            ToolDescriptor {
+                name: "jira_create_ticket".into(),
+                description: "Create Jira ticket".into(),
+            },
+        ];
+        let plan = route_tools("写一份报告给用户", &tools, &[]);
+        for core in ["pwsh", "bash", "write", "edit", "apply_patch"] {
+            assert!(
+                plan.allow_tools.contains(&core.to_owned()),
+                "core tool {core} should stay visible"
+            );
+            assert!(!plan.hidden_tools.contains(&core.to_owned()));
+        }
+        assert!(plan.hidden_tools.contains(&"jira_create_ticket".to_owned()));
     }
 }

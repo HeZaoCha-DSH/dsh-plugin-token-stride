@@ -18,7 +18,7 @@ In-process **Rust + N-API** plugin for **DeepSeek Harness (`^0.3.0-rc.2`)** that
 
 - DeepSeek Harness: `^0.3.0-rc.2` (verified against `0.3.0-rc.4`)
 - Node.js: `^22.19.0 || >=24.0.0`
-- Local source builds additionally require Rust `>=1.88` (`edition = "2024"`) and pnpm
+- Local source builds additionally require Rust `>=1.100.1` (`edition = "2024"`) and pnpm
 
 ### From npmjs.org (Recommended, Windows & Linux ready out of the box)
 
@@ -132,7 +132,7 @@ These numbers measure tool output / schema byte reduction, not guaranteed billin
 - **Rust safety**: `#![forbid(unsafe_code)]` in `stride-core`, workspace `unwrap_used = "deny"`, and `std::panic::catch_unwind` at every N-API boundary.
 - **Fail-closed sandbox**: `stride_batch_edit` only allows writes when `sandboxPolicy` explicitly resolves to `workspace-write` or `danger-full-access`.
 - **Path & credential firewall**: Ancestor-by-ancestor symlink checks plus pre-rename TOCTOU re-check; blocks `.env*`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, `kubeconfig`, `.aws/`, `.ssh/`, `*.pem`/`*.key`/`*.pfx`/`*.p12`/`*.jks`, `id_rsa`, `id_ed25519`, `credentials.json`, and `secrets.json`.
-- **Control-plane & PTC safety**: DSH control-plane tools (`run_code`, `exit_plan_mode`, `ask_user_question`, `subagent`, etc.) are never hidden; `tools:ptc-only` automatically releases Native allowlist restrictions.
+- **Control-plane & Full-Power compatibility**: DSH control-plane and core execution/editing tools (`run_code`, `exit_plan_mode`, `ask_user_question`, `subagent`, `bash`, `pwsh`, `write`, `edit`, `apply_patch`, etc.) are never hidden; `tools:ptc-only` or cross-plugin Full-Power mode (`Symbol.for('dsh.harness.fullPowerSessions')`) automatically lifts restrictions, skips read dedup, and relaxes compaction budgets to `32 KiB`.
 - **Boundaries**: Outlines use a pure-Rust lexical/brace state machine (TS/JS, Rust, Python, Go, JSON; zero C deps, `< 1 ms` latency) rather than a full `tree-sitter` CST. Multi-file edits use full memory preflight + per-file atomic rename rather than OS-level multi-file transactions.
 
 ---

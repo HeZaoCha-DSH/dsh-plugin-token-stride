@@ -102,9 +102,9 @@ describe('Phase 2 & Phase 3: Zero-Turn Routing, Direct Dispatch & AST Code Intel
         return { created: true, args }
       },
     })
-    registered.set('pwsh', {
-      name: 'pwsh',
-      description: 'Run PowerShell command',
+    registered.set('ops_bash', {
+      name: 'ops_bash',
+      description: 'Run ops shell command',
       parameters: { type: 'object', required: ['command'] },
       async execute() {
         return { executed: true }
@@ -153,7 +153,7 @@ describe('Phase 2 & Phase 3: Zero-Turn Routing, Direct Dispatch & AST Code Intel
       { runtime: rt },
     )
 
-    // Route turn 1 for reading code: jira_create_issue and pwsh are placed into hiddenTools
+    // Route turn 1 for reading code: jira_create_issue and ops_bash are placed into hiddenTools
     const agent = { session: { id: 's-disp' } }
     for (const h of handlers.get('agent/inbox/claimed') ?? []) {
       h({ agent, message: '请查看 src/auth.ts 文件结构' })
@@ -168,13 +168,13 @@ describe('Phase 2 & Phase 3: Zero-Turn Routing, Direct Dispatch & AST Code Intel
     expect(res.ok).toBe(true)
     expect(res.result.created).toBe(true)
 
-    // Denied: already unlocked (no longer in hiddenTools)
+    // Idempotent & parallel-safe: repeat/parallel dispatch of an already-unlocked tool still succeeds
     const repeat = (await dispatch.execute(
       { name: 'jira_create_issue', args: { title: 'Again' } },
       { agent },
-    )) as { ok: boolean; error: string }
-    expect(repeat.ok).toBe(false)
-    expect(repeat.error).toContain('DISPATCH_DENIED')
+    )) as { ok: boolean; result: { created: boolean } }
+    expect(repeat.ok).toBe(true)
+    expect(repeat.result.created).toBe(true)
 
     // Denied: unknown/arbitrary tool not in hiddenTools
     const bad = (await dispatch.execute(

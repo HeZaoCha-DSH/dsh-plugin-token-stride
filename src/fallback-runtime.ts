@@ -23,7 +23,7 @@ import type {
   ToolDescriptor,
 } from './native.js'
 
-const MAX_SESSIONS = 32
+const MAX_SESSIONS = 256
 const MAX_TOOLS_PER_SESSION = 128
 const MAX_REFS_PER_SESSION = 64
 const MAX_REF_BYTES_PER_SESSION = 32 * 1024 * 1024
@@ -75,6 +75,13 @@ const CORE_TOOLS = new Set([
   'read',
   'glob',
   'grep',
+  'write',
+  'edit',
+  'apply_patch',
+  'bash',
+  'pwsh',
+  'shell',
+  'run_command',
   'ops_inspect_local_file',
   'ops_glob',
   'ops_grep',

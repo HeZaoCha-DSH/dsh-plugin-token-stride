@@ -2,7 +2,7 @@ use crate::fnv1a_hex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-const MAX_SESSIONS: usize = 32;
+const MAX_SESSIONS: usize = 256;
 const MAX_RECORDS_PER_SESSION: usize = 48;
 const MAX_BYTES_PER_SESSION: usize = 4 * 1024 * 1024;
 
