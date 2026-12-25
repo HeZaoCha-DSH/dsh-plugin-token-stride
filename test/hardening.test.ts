@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Config, applyWithRuntime, loadStrideRuntime, type StrideRuntimeClient } from '../src/index.js'
+import { buildReadKey } from '../src/plugin.js'
 
 const runtimes: StrideRuntimeClient[] = []
 const tempDirs: string[] = []
@@ -663,5 +664,149 @@ describe('v1.1.0 Security, Stability & Performance Hardening', () => {
     } finally {
       delete (globalThis as Record<symbol, unknown>)[fpSymbol]
     }
+  })
+})
+
+type HookHandler = (...args: unknown[]) => unknown
+type PreExecuteHook = (exec: unknown, next: () => Promise<unknown>) => Promise<unknown>
+type ResultHook = (exec: unknown, result: unknown) => void
+
+function collectHookCtx(): {
+  handlers: Map<string, HookHandler[]>
+  fakeCtx: { get(service: string): unknown; on(event: string, fn: HookHandler): () => void; effect(): void }
+} {
+  const handlers = new Map<string, HookHandler[]>()
+  const fakeCtx = {
+    get(service: string) {
+      if (service === 'tools') {
+        return {
+          register() {
+            return () => {}
+          },
+        }
+      }
+      return undefined
+    },
+    on(event: string, fn: HookHandler) {
+      const list = handlers.get(event) ?? []
+      list.push(fn)
+      handlers.set(event, list)
+      return () => {}
+    },
+    effect() {},
+  }
+  return { handlers, fakeCtx }
+}
+
+function firstHook(handlers: Map<string, HookHandler[]>, event: string): HookHandler {
+  const handler = handlers.get(event)?.[0]
+  if (!handler) throw new Error(`missing hook handler: ${event}`)
+  return handler
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+describe('REQ-102 hook hygiene and Windows read-dedup normalization', () => {
+  it('clears inflightStart on deny and throw, then times a later allow for the same callId', async () => {
+    const { handlers, fakeCtx } = collectHookCtx()
+    const rt = makeRuntime()
+    applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+    const preExecute = firstHook(handlers, 'tools/pre-execute') as unknown as PreExecuteHook
+    const onResult = firstHook(handlers, 'tools/result') as unknown as ResultHook
+    const denyExec = { name: 'demo_tool', callId: 'c-inflight-deny', agent: { session: { id: 's-inflight-deny' } } }
+    const throwExec = { name: 'demo_tool', callId: 'c-inflight-throw', agent: { session: { id: 's-inflight-throw' } } }
+    const makeResult = () => ({ content: [{ type: 'text', text: 'demo tool output' }], isError: false })
+
+    // Downstream deny: a stale inflightStart would make tools/result record a positive duration.
+    await expect(preExecute(denyExec, async () => ({ kind: 'deny', reason: 'policy' }))).resolves.toEqual({ kind: 'deny', reason: 'policy' })
+    await sleep(20)
+    onResult(denyExec, makeResult())
+    expect(rt.telemetrySnapshot('s-inflight-deny')?.totalToolMs ?? -1).toBe(0)
+
+    // Downstream block is cleaned the same way.
+    await expect(preExecute(denyExec, async () => ({ kind: 'block' }))).resolves.toEqual({ kind: 'block' })
+    await sleep(20)
+    onResult(denyExec, makeResult())
+    expect(rt.telemetrySnapshot('s-inflight-deny')?.totalToolMs ?? -1).toBe(0)
+
+    // A later allow with the same callId must start a fresh timing window.
+    await expect(preExecute(denyExec, async () => ({ kind: 'allow' }))).resolves.toEqual({ kind: 'allow' })
+    await sleep(25)
+    onResult(denyExec, makeResult())
+    const denySession = rt.telemetrySnapshot('s-inflight-deny')
+    expect(denySession?.totalToolCalls).toBe(3)
+    expect(denySession?.totalToolMs ?? 0).toBeGreaterThanOrEqual(15)
+
+    // Downstream throw: the original error is rethrown and the stale entry is removed.
+    const boom = new Error('downstream pre-execute failed')
+    const rejected = preExecute(throwExec, async () => {
+      throw boom
+    })
+    await expect(rejected).rejects.toThrow('downstream pre-execute failed')
+    await expect(rejected).rejects.toBe(boom)
+    await sleep(20)
+    onResult(throwExec, makeResult())
+    expect(rt.telemetrySnapshot('s-inflight-throw')?.totalToolMs ?? -1).toBe(0)
+
+    // The same callId still gets a normal timing window after a successful pre-execute.
+    await expect(preExecute(throwExec, async () => ({ kind: 'allow' }))).resolves.toEqual({ kind: 'allow' })
+    await sleep(25)
+    onResult(throwExec, makeResult())
+    const throwSession = rt.telemetrySnapshot('s-inflight-throw')
+    expect(throwSession?.totalToolCalls).toBe(2)
+    expect(throwSession?.totalToolMs ?? 0).toBeGreaterThanOrEqual(15)
+  })
+
+  it('folds unchanged read results across Windows path and argument spellings through tools/result', () => {
+    const { handlers, fakeCtx } = collectHookCtx()
+    const rt = makeRuntime()
+    applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+    const onResult = firstHook(handlers, 'tools/result') as unknown as ResultHook
+    const sessionId = 's-win-read-dedup'
+    const payload = Array.from(
+      { length: 80 },
+      (_, i) => `export const dedupLine${i} = 'token-stride read dedup payload line ${i}'`,
+    ).join('\n')
+    const isWin = process.platform === 'win32'
+    const cases: { args: Record<string, string>; callId: string }[] = [
+      { args: { filePath: 'src\\tricky.ts' }, callId: 'c-win-read-1' },
+      { args: { file_path: 'src/tricky.ts' }, callId: 'c-win-read-2' },
+      { args: { path: isWin ? 'SRC/TRICKY.TS' : 'src/tricky.ts' }, callId: 'c-win-read-3' },
+      { args: { target_file: isWin ? 'src\\TRICKY.TS' : 'src/tricky.ts' }, callId: 'c-win-read-4' },
+    ]
+    const results = cases.map(({ args, callId }) => {
+      const result = { content: [{ type: 'text', text: payload }], isError: false }
+      onResult({ name: 'read', callId, agent: { session: { id: sessionId } }, args }, result)
+      return result
+    })
+    expect(results[0]?.content[0]?.text).toBe(payload)
+    for (const result of results.slice(1)) {
+      const text = result.content[0]?.text ?? ''
+      expect(text).toContain('[token-stride dedup]')
+      expect(text).toContain('unchanged')
+      expect(text).toContain('src/tricky.ts:1:0')
+      expect(text).not.toBe(payload)
+    }
+  })
+})
+
+describe('buildReadKey normalization', () => {
+  it('maps Windows path and argument spellings to one dedup key and preserves offset/limit', () => {
+    expect(buildReadKey('read', { filePath: 'src\\tricky.ts' }, 'win32')).toBe('src/tricky.ts:1:0')
+    expect(buildReadKey('read', { file_path: 'src/tricky.ts' }, 'win32')).toBe('src/tricky.ts:1:0')
+    expect(buildReadKey('read', { path: 'SRC/TRICKY.TS' }, 'win32')).toBe('src/tricky.ts:1:0')
+    expect(buildReadKey('read', { target_file: 'src\\TRICKY.TS' }, 'win32')).toBe('src/tricky.ts:1:0')
+    expect(buildReadKey('read', { path: 'src\\a.ts', offset: 5, limit: 10 }, 'win32')).toBe('src/a.ts:5:10')
+  })
+
+  it('keeps path precedence, type guards, non-Windows case and the no-path fallback', () => {
+    expect(buildReadKey('read', { path: 'A/B.ts', file_path: 'c/d.ts', filePath: 'e/f.ts', target_file: 'g/h.ts' }, 'win32')).toBe('a/b.ts:1:0')
+    expect(buildReadKey('read', { path: 42, filePath: ['x'], target_file: 'src\\b.ts' }, 'win32')).toBe('src/b.ts:1:0')
+    expect(buildReadKey('read', { path: 'SRC/A.ts', file_path: 'src\\B.ts' }, 'linux')).toBe('SRC/A.ts:1:0')
+    expect(buildReadKey('read', { filePath: 'src\\Mixed.ts' }, 'darwin')).toBe('src/Mixed.ts:1:0')
+    expect(buildReadKey('read', { offset: 2 }, 'win32')).toBe('read:{"offset":2}')
+    expect(buildReadKey('read', undefined, 'win32')).toBe('read:{}')
   })
 })

@@ -133,13 +133,26 @@ function looksLikeJson(text: string): boolean {
   return (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))
 }
 
-function buildReadKey(toolName: string, args: unknown): string {
+export function buildReadKey(toolName: string, args: unknown, platform: NodeJS.Platform = process.platform): string {
   if (args && typeof args === 'object') {
     const rec = args as Record<string, unknown>
-    const path = typeof rec.path === 'string' ? rec.path : typeof rec.file_path === 'string' ? rec.file_path : ''
+    const raw =
+      typeof rec.path === 'string'
+        ? rec.path
+        : typeof rec.file_path === 'string'
+          ? rec.file_path
+          : typeof rec.filePath === 'string'
+            ? rec.filePath
+            : typeof rec.target_file === 'string'
+              ? rec.target_file
+              : ''
     const offset = typeof rec.offset === 'number' ? rec.offset : 1
     const limit = typeof rec.limit === 'number' ? rec.limit : 0
-    if (path.length > 0) return `${path}:${offset}:${limit}`
+    if (raw.length > 0) {
+      const normalized = raw.replaceAll('\\', '/')
+      const path = platform === 'win32' ? normalized.toLowerCase() : normalized
+      return `${path}:${offset}:${limit}`
+    }
   }
   return `${toolName}:${JSON.stringify(args ?? {})}`
 }
@@ -746,7 +759,17 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
             }
             inflightStart.set(exec.callId, Date.now())
           }
-          return next()
+          try {
+            const decision = await next()
+            const kind: string | undefined = decision?.kind
+            if (kind === 'deny' || kind === 'block') {
+              if (exec?.callId) inflightStart.delete(exec.callId)
+            }
+            return decision
+          } catch (err) {
+            if (exec?.callId) inflightStart.delete(exec.callId)
+            throw err
+          }
         },
         { global: true },
       ),
