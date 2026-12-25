@@ -5,7 +5,12 @@ use crate::recover::{nearest_paths, nearest_text_snippet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Process-wide monotonic suffix keeping concurrent temp-file names unique.
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +155,72 @@ pub fn execute_batch_read(
         total_bytes,
         truncated,
     }
+}
+
+/// Write `bytes` to a uniquely named sibling temp file, fsync it, then atomically rename it over `full_path`.
+/// Only the creator of a temp file cleans it up, so concurrent writers never delete each other's files.
+fn write_atomic_bytes(
+    parent: &Path,
+    full_path: &Path,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<(), (&'static str, String)> {
+    let pid = std::process::id();
+    let rel_hash = fnv1a_hex(rel_path.as_bytes());
+    let mut opened = None;
+
+    for _ in 0..3 {
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".stride-tmp-{pid}-{seq}-{rel_hash}.tmp"));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&tmp_path) {
+            Ok(file) => {
+                opened = Some((tmp_path, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err((
+                    "WRITE_FAILED",
+                    format!("Failed writing temp file for {rel_path}: {e}"),
+                ));
+            }
+        }
+    }
+
+    let Some((tmp_path, mut file)) = opened else {
+        return Err((
+            "WRITE_FAILED",
+            format!(
+                "Failed writing temp file for {rel_path}: 3 temporary-name attempts collided with existing files"
+            ),
+        ));
+    };
+
+    let write_result = file.write_all(bytes).and_then(|()| file.sync_all());
+    // Close the handle before cleanup/rename so Windows does not hold the temp file open.
+    drop(file);
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err((
+            "WRITE_FAILED",
+            format!("Failed writing temp file for {rel_path}: {e}"),
+        ));
+    }
+    if let Err(e) = fs::rename(&tmp_path, full_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err((
+            "RENAME_FAILED",
+            format!("Failed committing {rel_path}: {e}"),
+        ));
+    }
+    Ok(())
 }
 
 /// Preflights ALL edits across ALL files before writing a single byte; on any failure, zero writes occur.
@@ -336,40 +407,16 @@ pub fn execute_batch_edit(
 
         let new_rev = fnv1a_hex(entry.working_text.as_bytes());
         let parent = entry.full_path.parent().unwrap_or(workspace_root);
-        let tmp_name = format!(
-            ".stride-tmp-{}-{}.tmp",
-            std::process::id(),
-            fnv1a_hex(entry.rel_path.as_bytes())
-        );
-        let tmp_path = parent.join(tmp_name);
-
-        if let Err(e) = fs::write(&tmp_path, entry.working_text.as_bytes()) {
-            let _ = fs::remove_file(&tmp_path);
+        if let Err((code, message)) = write_atomic_bytes(
+            parent,
+            &entry.full_path,
+            &entry.rel_path,
+            entry.working_text.as_bytes(),
+        ) {
             if !receipts.is_empty() {
                 cache.invalidate(workspace_root);
             }
-            return fail_edit_with_receipts(
-                "WRITE_FAILED",
-                &format!("Failed writing temp file for {}: {e}", entry.rel_path),
-                false,
-                None,
-                Vec::new(),
-                receipts,
-            );
-        }
-        if let Err(e) = fs::rename(&tmp_path, &entry.full_path) {
-            let _ = fs::remove_file(&tmp_path);
-            if !receipts.is_empty() {
-                cache.invalidate(workspace_root);
-            }
-            return fail_edit_with_receipts(
-                "RENAME_FAILED",
-                &format!("Failed committing {}: {e}", entry.rel_path),
-                false,
-                None,
-                Vec::new(),
-                receipts,
-            );
+            return fail_edit_with_receipts(code, &message, false, None, Vec::new(), receipts);
         }
 
         let delta = (entry.working_text.len() as i64) - (entry.original_len as i64);
@@ -438,9 +485,63 @@ fn fail_edit_with_receipts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Barrier, Mutex, MutexGuard};
+
+    // Serializes tests that inspect TMP_FILE_SEQ so exact sequence assertions stay deterministic.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn test_guard() -> MutexGuard<'static, ()> {
+        TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn unique_test_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        base.join(format!(
+            "stride-batch-test-{label}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    fn temp_leftovers(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .expect("read test dir")
+            .map(|entry| {
+                entry
+                    .expect("read dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.starts_with(".stride-tmp-"))
+            .collect()
+    }
+
+    fn assert_no_temp_leftovers(dir: &Path) {
+        let leftovers = temp_leftovers(dir);
+        assert!(leftovers.is_empty(), "temp file leftovers: {leftovers:?}");
+    }
+
+    fn concurrent_payload(thread: usize) -> String {
+        let mut payload = format!("<<<STRIDE-BATCH-START-{thread}>>>\n");
+        for line in 0..400 {
+            payload.push_str(&format!(
+                "thread-{thread}-line-{line:03}-{}\n",
+                "0123456789abcdef".repeat(5)
+            ));
+        }
+        payload.push_str(&format!("<<<STRIDE-BATCH-END-{thread}>>>\n"));
+        payload
+    }
 
     #[test]
     fn preflights_all_edits_atomically_and_recovers_on_mismatch() {
+        let _guard = test_guard();
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -519,5 +620,195 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_batch_edits_share_no_temp_file_and_leave_complete_content() {
+        let _guard = test_guard();
+        let dir = unique_test_dir("concurrent");
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        let anchors: Vec<String> = (0..4)
+            .map(|i| format!("const ANCHOR_{i}: &str = \"slot-{i}\";\n"))
+            .collect();
+        let payloads: Vec<String> = (0..4).map(concurrent_payload).collect();
+        let initial = anchors.concat();
+        let target = dir.join("shared.ts");
+        fs::write(&target, &initial).expect("write initial");
+
+        // All four threads use the same pid and rel_path; only the atomic sequence differs.
+        let barrier = Barrier::new(4);
+        let responses = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|i| {
+                    let barrier = &barrier;
+                    let dir = dir.as_path();
+                    let anchor = &anchors[i];
+                    let payload = &payloads[i];
+                    scope.spawn(move || {
+                        let mut cache = WorkspaceIndexCache::new();
+                        barrier.wait();
+                        execute_batch_edit(
+                            &mut cache,
+                            dir,
+                            false,
+                            &[BatchEditOp {
+                                path: "shared.ts".into(),
+                                old_text: anchor.clone(),
+                                new_text: payload.clone(),
+                                expected_revision: None,
+                            }],
+                        )
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("batch edit thread panicked"))
+                .collect::<Vec<_>>()
+        });
+
+        for (i, response) in responses.iter().enumerate() {
+            assert!(
+                response.ok,
+                "thread {i} failed: code={:?} message={:?}",
+                response.error_code, response.error_message
+            );
+            assert_eq!(response.effect_state, "committed");
+            assert_eq!(response.applied_files, 1);
+            assert_eq!(response.receipts.len(), 1);
+            assert_eq!(response.receipts[0].path, "shared.ts");
+            assert!(!response.retryable);
+        }
+
+        let final_text = fs::read_to_string(&target).expect("read final");
+        // Concurrent read-modify-write may lose an update, but every surviving file must be a
+        // whole version: each slot is either its untouched anchor or its complete payload.
+        let mut legal_forms = vec![String::new()];
+        for i in 0..4 {
+            let mut expanded = Vec::with_capacity(legal_forms.len() * 2);
+            for prefix in &legal_forms {
+                expanded.push(format!("{prefix}{}", anchors[i]));
+                expanded.push(format!("{prefix}{}", payloads[i]));
+            }
+            legal_forms = expanded;
+        }
+        assert_ne!(final_text, initial, "at least one edit must be present");
+        assert!(
+            legal_forms.contains(&final_text),
+            "final content is not exactly composed of whole anchor/payload blocks"
+        );
+        for (i, payload) in payloads.iter().enumerate() {
+            let start_marker = format!("<<<STRIDE-BATCH-START-{i}>>>");
+            let end_marker = format!("<<<STRIDE-BATCH-END-{i}>>>");
+            let starts = final_text.matches(&start_marker).count();
+            let ends = final_text.matches(&end_marker).count();
+            assert!(
+                starts <= 1 && starts == ends,
+                "unbalanced markers for payload {i}"
+            );
+            if starts == 1 {
+                let payload = payload.as_str();
+                assert_eq!(
+                    final_text.matches(payload).count(),
+                    1,
+                    "payload {i} is missing its complete contents"
+                );
+                let pos = final_text.find(payload).expect("located full payload");
+                assert_eq!(&final_text[pos..pos + payload.len()], payload);
+            }
+        }
+        assert_no_temp_leftovers(&dir);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn write_atomic_bytes_retries_only_when_sequence_name_already_exists() {
+        let _guard = test_guard();
+        let dir = unique_test_dir("retry");
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        let rel_path = "retry.ts";
+        let next_seq = TMP_FILE_SEQ.load(Ordering::Relaxed);
+        let occupied_name = format!(
+            ".stride-tmp-{}-{next_seq}-{}.tmp",
+            std::process::id(),
+            fnv1a_hex(rel_path.as_bytes())
+        );
+        let occupied = dir.join(&occupied_name);
+        fs::write(&occupied, b"other writer's temp").expect("preoccupy temp name");
+
+        let full_path = dir.join(rel_path);
+        let result = write_atomic_bytes(&dir, &full_path, rel_path, b"atomic payload");
+        assert!(result.is_ok(), "expected retry to succeed: {result:?}");
+        assert_eq!(TMP_FILE_SEQ.load(Ordering::Relaxed), next_seq + 2);
+        assert_eq!(
+            fs::read(&full_path).expect("read target"),
+            b"atomic payload"
+        );
+        assert_eq!(
+            fs::read(&occupied).expect("read occupied temp"),
+            b"other writer's temp",
+            "a foreign temp file must never be removed"
+        );
+        assert_eq!(
+            temp_leftovers(&dir),
+            vec![occupied_name],
+            "only the pre-existing temp file may remain"
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn write_atomic_bytes_cleans_temp_after_rename_failure() {
+        let _guard = test_guard();
+        let dir = unique_test_dir("rename-fail");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let target_dir = dir.join("occupied-by-directory");
+        fs::create_dir_all(&target_dir).expect("mkdir target directory");
+
+        let err = write_atomic_bytes(&dir, &target_dir, "occupied-by-directory", b"payload")
+            .expect_err("renaming a file over a directory must fail");
+        assert_eq!(err.0, "RENAME_FAILED");
+        assert!(
+            err.1.contains("occupied-by-directory"),
+            "message: {}",
+            err.1
+        );
+        assert!(target_dir.is_dir());
+        assert_no_temp_leftovers(&dir);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn write_atomic_bytes_cleans_temp_after_write_open_failure() {
+        let _guard = test_guard();
+        let dir = unique_test_dir("open-fail");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let missing_parent = dir.join("missing-parent");
+        let full_path = missing_parent.join("file.ts");
+        let before = TMP_FILE_SEQ.load(Ordering::Relaxed);
+
+        let err = write_atomic_bytes(
+            &missing_parent,
+            &full_path,
+            "missing-parent/file.ts",
+            b"payload",
+        )
+        .expect_err("missing parent directory must fail the open");
+        assert_eq!(err.0, "WRITE_FAILED");
+        assert!(
+            err.1.contains("missing-parent/file.ts"),
+            "message: {}",
+            err.1
+        );
+        assert_eq!(
+            TMP_FILE_SEQ.load(Ordering::Relaxed),
+            before + 1,
+            "non-AlreadyExists open errors must not consume retry attempts"
+        );
+        assert!(!missing_parent.exists());
+        assert_no_temp_leftovers(&dir);
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 }
