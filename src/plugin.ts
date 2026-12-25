@@ -28,7 +28,9 @@ const WRITE_TOOLS = new Set([
   'stride_batch_edit',
 ])
 const READ_TOOLS = new Set(['read', 'ops_inspect_local_file', 'ops_read_files', 'stride_read_symbol', 'stride_batch_read'])
-const MAX_SESSIONS = 32
+const MAX_SESSIONS = 256
+const FULL_POWER_SYMBOL = Symbol.for('dsh.harness.fullPowerSessions')
+const FULL_POWER_COMPACT_MIN_BYTES = 32768
 
 export interface ApplyOptions {
   runtime?: StrideRuntimeClient
@@ -41,7 +43,66 @@ interface SessionRouteState {
   hiddenTools: Set<string>
   compactIndex: string
   lastPrompt: string
+  isSubagent: boolean
   restriction?: (() => void) | undefined
+}
+
+type AgentLike = {
+  session?: { id?: string; header?: { origin?: string; delegationDepth?: number } }
+  ctx?: { get?: (k: string) => unknown }
+}
+
+function isFullPowerSession(sessionId: string | undefined): boolean {
+  if (!sessionId) return false
+  const store = (globalThis as Record<symbol, unknown>)[FULL_POWER_SYMBOL]
+  if (!(store instanceof Map)) return false
+  const entry = store.get(sessionId) as { enabled?: boolean } | undefined
+  return Boolean(entry?.enabled)
+}
+
+function isSubagentScope(agent: AgentLike | undefined): boolean {
+  const hdr = agent?.session?.header
+  return hdr?.origin === 'subagent' || (typeof hdr?.delegationDepth === 'number' && hdr.delegationDepth > 0)
+}
+
+function ensureRouteState(
+  routesBySession: Map<string, SessionRouteState>,
+  sessionId: string,
+  subagent: boolean,
+  initialPrompt: string,
+): SessionRouteState {
+  const existing = routesBySession.get(sessionId)
+  if (existing) {
+    // Refresh LRU order while preserving subagent status if already known.
+    routesBySession.delete(sessionId)
+    routesBySession.set(sessionId, existing)
+    if (subagent) existing.isSubagent = true
+    return existing
+  }
+  while (routesBySession.size >= MAX_SESSIONS) {
+    let evictKey: string | undefined
+    for (const [k, v] of routesBySession) {
+      if (v.isSubagent) {
+        evictKey = k
+        break
+      }
+    }
+    if (evictKey === undefined) {
+      evictKey = routesBySession.keys().next().value
+    }
+    if (evictKey === undefined) break
+    routesBySession.get(evictKey)?.restriction?.()
+    routesBySession.delete(evictKey)
+  }
+  const created: SessionRouteState = {
+    unlocked: new Set<string>(),
+    hiddenTools: new Set<string>(),
+    compactIndex: '',
+    lastPrompt: initialPrompt,
+    isSubagent: subagent,
+  }
+  routesBySession.set(sessionId, created)
+  return created
 }
 
 function tryReplaceTextContent(result: ToolExecutionResult, text: string): boolean {
@@ -304,7 +365,9 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         }
         const sessionId = exec?.agent?.session?.id
         const state = sessionId ? routesBySession.get(sessionId) : undefined
-        if (!state || !state.hiddenTools.has(targetName)) {
+        const wasHidden = Boolean(state?.hiddenTools.has(targetName))
+        const alreadyUnlocked = Boolean(state?.unlocked.has(targetName))
+        if (!state || (!wasHidden && !alreadyUnlocked)) {
           return {
             ok: false,
             error: `DISPATCH_DENIED: ${targetName} is not in this session's hidden long-tail index.`,
@@ -325,18 +388,25 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
           }
         }
 
-        // Release active allowlist restriction before resolving the hidden target tool;
-        // otherwise DSH's scoped toolsService.get(targetName, agent) hides it and returns undefined.
-        state.restriction?.()
-        state.restriction = undefined
+        // Release active allowlist restriction before resolving hidden long-tail tools;
+        // parallel/repeat calls on already-unlocked tools resolve directly without restriction churn.
+        if (wasHidden) {
+          state.restriction?.()
+          state.restriction = undefined
+        }
         const target = toolsService?.get?.(targetName, exec?.agent)
         if (!target) {
-          reapplyRestriction()
-          return { ok: false, error: `TOOL_NOT_FOUND: ${targetName} is not registered in this scope.` }
+          if (wasHidden) reapplyRestriction()
+          return {
+            ok: false,
+            error: `TOOL_UNAVAILABLE_IN_SCOPE: ${targetName} is not registered in this agent's active scope; do not retry it — use an available core tool instead.`,
+          }
         }
-        state.hiddenTools.delete(targetName)
-        state.unlocked.add(targetName)
-        reapplyRestriction()
+        if (wasHidden) {
+          state.hiddenTools.delete(targetName)
+          state.unlocked.add(targetName)
+          reapplyRestriction()
+        }
         try {
           const result = await target.execute(args.args ?? {}, exec)
           return { ok: true, tool: targetName, result } as unknown as Record<string, unknown>
@@ -513,45 +583,44 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
 
   if (typeof ctx.on === 'function') {
     if (config.enableZeroTurnRouting) {
+      const syncRouteState = (state: SessionRouteState, agent: AgentLike, sessionId: string, promptText: string): void => {
+        if (promptText) state.lastPrompt = promptText
+        // Temporarily release prior restriction to read full available tool list cleanly.
+        state.restriction?.()
+        state.restriction = undefined
+        const available = listDescriptors(toolsService, agent)
+        if (isFullPowerSession(sessionId)) {
+          for (const d of available) state.unlocked.add(d.name)
+          state.hiddenTools.clear()
+          state.compactIndex = ''
+          return
+        }
+        const plan = rt.routeTools(state.lastPrompt || '', available, Array.from(state.unlocked))
+        for (const t of plan.allowTools) state.unlocked.add(t)
+        state.hiddenTools = new Set(plan.hiddenTools)
+        state.compactIndex = plan.compactIndex
+        if (plan.hiddenTools.length > 0) {
+          try {
+            const scopedTools = agent.ctx?.get?.('tools') as { restrict?: (opts: { allow: string[] }) => () => void } | undefined
+            if (typeof scopedTools?.restrict === 'function') {
+              state.restriction = scopedTools.restrict({ allow: plan.allowTools })
+            }
+          } catch {
+            // Fail open if host scope cannot be restricted.
+          }
+        }
+      }
+
       eventDisposers.push(
         ctx.on(
           'agent/inbox/claimed',
-          ({ agent, message }: { agent?: { session?: { id?: string }; ctx?: { get?: (k: string) => unknown } }; message?: unknown }) => {
+          ({ agent, message }: { agent?: AgentLike; message?: unknown }) => {
             const sessionId = agent?.session?.id
             if (!sessionId || !agent) return
             const text = extractUserMessageText(message)
             if (!text) return
-            let state = routesBySession.get(sessionId)
-            if (!state) {
-              if (routesBySession.size >= MAX_SESSIONS) {
-                const oldestKey = routesBySession.keys().next().value
-                if (oldestKey !== undefined) {
-                  routesBySession.get(oldestKey)?.restriction?.()
-                  routesBySession.delete(oldestKey)
-                }
-              }
-              state = { unlocked: new Set<string>(), hiddenTools: new Set<string>(), compactIndex: '', lastPrompt: text }
-              routesBySession.set(sessionId, state)
-            }
-            state.lastPrompt = text
-            // Temporarily release prior restriction to read full available tool list cleanly.
-            state.restriction?.()
-            state.restriction = undefined
-            const available = listDescriptors(toolsService, agent)
-            const plan = rt.routeTools(text, available, Array.from(state.unlocked))
-            for (const t of plan.allowTools) state.unlocked.add(t)
-            state.hiddenTools = new Set(plan.hiddenTools)
-            state.compactIndex = plan.compactIndex
-            if (plan.hiddenTools.length > 0) {
-              try {
-                const scopedTools = agent.ctx?.get?.('tools') as { restrict?: (opts: { allow: string[] }) => () => void } | undefined
-                if (typeof scopedTools?.restrict === 'function') {
-                  state.restriction = scopedTools.restrict({ allow: plan.allowTools })
-                }
-              } catch {
-                // Fail open if host scope cannot be restricted.
-              }
-            }
+            const state = ensureRouteState(routesBySession, sessionId, isSubagentScope(agent), text)
+            syncRouteState(state, agent, sessionId, text)
           },
           { global: true },
         ),
@@ -565,11 +634,12 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
             const sessionId = context?.agent?.session?.id
             const state = sessionId ? routesBySession.get(sessionId) : undefined
             if (!state) return assembled
-            // PTC-only scopes expose only `run_code`; never keep Native allowlist restrictions active there.
+            // PTC-only scopes expose only `run_code`, and Full-Power mode unlocks the entire catalog.
             const isPtcOnly = assembled.sections.some((s) => s.name === 'tools:ptc-only' && s.text.trim().length > 0)
-            if (isPtcOnly) {
+            if (isPtcOnly || isFullPowerSession(sessionId)) {
               state.restriction?.()
               state.restriction = undefined
+              if (isFullPowerSession(sessionId)) state.hiddenTools.clear()
               state.compactIndex = ''
               return assembled
             }
@@ -591,55 +661,34 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         ),
       )
 
-      // Guard against companion presets (e.g. dsh-anchored-preset) lifting Turn-1 restrictions
-      // or /goal rounds starting without agent/inbox/claimed: clamp 70+ unrouted catalogs cleanly to allowTools.
+      // Guard against companion presets lifting Turn-1 restrictions, /goal rounds without inbox events,
+      // or runtime switches into/out of Full-Power mode.
       eventDisposers.push(
         ctx.on(
           'agent/pre-step',
           async (payload, next) => {
-            const agent = payload?.agent as
-              | { session?: { id?: string }; ctx?: { get?: (k: string) => unknown } }
-              | undefined
+            const agent = payload?.agent as AgentLike | undefined
             const sessionId = agent?.session?.id
             if (sessionId && agent) {
-              const visible = listDescriptors(toolsService, agent)
+              const fullPower = isFullPowerSession(sessionId)
               let state = routesBySession.get(sessionId)
+              if (fullPower) {
+                if (state && (state.restriction !== undefined || state.hiddenTools.size > 0 || state.compactIndex.length > 0)) {
+                  syncRouteState(state, agent, sessionId, state.lastPrompt)
+                }
+                return next()
+              }
+              const visible = listDescriptors(toolsService, agent)
               const needsInit = !state && visible.length > 38
               const needsReclamp = Boolean(state && state.unlocked.size > 0 && visible.length > state.unlocked.size + 4)
               if (needsInit || needsReclamp) {
                 if (!state) {
-                  if (routesBySession.size >= MAX_SESSIONS) {
-                    const oldestKey = routesBySession.keys().next().value
-                    if (oldestKey !== undefined) {
-                      routesBySession.get(oldestKey)?.restriction?.()
-                      routesBySession.delete(oldestKey)
-                    }
-                  }
                   const msgs = Array.isArray((payload as { messages?: unknown[] })?.messages)
                     ? ((payload as { messages: unknown[] }).messages.map(extractUserMessageText).filter(Boolean).join('\n'))
                     : ''
-                  state = { unlocked: new Set<string>(), hiddenTools: new Set<string>(), compactIndex: '', lastPrompt: msgs }
-                  routesBySession.set(sessionId, state)
+                  state = ensureRouteState(routesBySession, sessionId, isSubagentScope(agent), msgs)
                 }
-                state.restriction?.()
-                state.restriction = undefined
-                const fullAvailable = listDescriptors(toolsService, agent)
-                const plan = rt.routeTools(state.lastPrompt || '', fullAvailable, Array.from(state.unlocked))
-                for (const t of plan.allowTools) state.unlocked.add(t)
-                state.hiddenTools = new Set(plan.hiddenTools)
-                state.compactIndex = plan.compactIndex
-                if (plan.hiddenTools.length > 0) {
-                  try {
-                    const scopedTools = agent.ctx?.get?.('tools') as
-                      | { restrict?: (opts: { allow: string[] }) => () => void }
-                      | undefined
-                    if (typeof scopedTools?.restrict === 'function') {
-                      state.restriction = scopedTools.restrict({ allow: plan.allowTools })
-                    }
-                  } catch {
-                    // Fail open if host scope cannot be restricted.
-                  }
-                }
+                syncRouteState(state, agent, sessionId, state.lastPrompt)
               }
             }
             return next()
@@ -724,8 +773,9 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
 
           const rawBytes = Buffer.byteLength(text, 'utf8')
           let finalBytes = rawBytes
+          const fullPower = isFullPowerSession(sessionId)
 
-          if (config.enableReadDedup && !result.isError && READ_TOOLS.has(exec.name) && callId) {
+          if (!fullPower && config.enableReadDedup && !result.isError && READ_TOOLS.has(exec.name) && callId) {
             const key = buildReadKey(exec.name, (exec as unknown as { args?: unknown; input?: unknown }).args ?? (exec as unknown as { input?: unknown }).input)
             const liveIds = liveCallsBySession.get(sessionId) ?? []
             const decision = rt.dedupRead(sessionId, key, callId, text, liveIds)
@@ -733,13 +783,15 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
               finalBytes = Buffer.byteLength(decision.text, 'utf8')
             }
           } else if (config.enableCompaction && !exec.name.startsWith('stride_')) {
+            const shellBudget = fullPower ? Math.max(config.shellMaxBytes, FULL_POWER_COMPACT_MIN_BYTES) : config.shellMaxBytes
+            const jsonBudget = fullPower ? Math.max(config.jsonMaxBytes, FULL_POWER_COMPACT_MIN_BYTES) : config.jsonMaxBytes
             if (SHELL_TOOLS.has(exec.name)) {
-              const compacted = rt.compactShell(sessionId, text, config.shellMaxBytes)
+              const compacted = rt.compactShell(sessionId, text, shellBudget)
               if (compacted.compacted && tryReplaceTextContent(result, compacted.text)) {
                 finalBytes = Buffer.byteLength(compacted.text, 'utf8')
               }
-            } else if (rawBytes > config.jsonMaxBytes && looksLikeJson(text)) {
-              const compacted = rt.compactJson(sessionId, text, config.jsonMaxBytes)
+            } else if (rawBytes > jsonBudget && looksLikeJson(text)) {
+              const compacted = rt.compactJson(sessionId, text, jsonBudget)
               if (compacted.compacted && tryReplaceTextContent(result, compacted.text)) {
                 finalBytes = Buffer.byteLength(compacted.text, 'utf8')
               }

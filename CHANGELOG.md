@@ -4,6 +4,17 @@ All notable changes to `dsh-token-stride` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-25
+
+### Fixed
+- **Idempotent & Parallel-Safe `stride_dispatch` (Zero `DISPATCH_DENIED` Deadlocks)**: Allowed `stride_dispatch` to invoke tools already promoted into `state.unlocked` alongside `state.hiddenTools`, eliminating failures when the model sends parallel batches or repeat `stride_dispatch` calls in the same session. Missing tools in the current agent scope now return a clear non-retryable `TOOL_UNAVAILABLE_IN_SCOPE` hint.
+- **Built-in Execution & Editing Tools Always Visible**: Pinned `bash`, `pwsh`, `shell`, `run_command`, `write`, `edit`, and `apply_patch` into `CORE_TOOLS` across both Rust (`crates/stride-core/src/router.rs`) and JS fallback (`src/fallback-runtime.ts`) so non-code prompts (e.g. report writing) and resumed subagents never lose core host tools.
+- **Multi-Subagent Root Session Protection**: Raised `MAX_SESSIONS` from `32` to `256` across Rust stores, JS fallback, and `routesBySession`, with subagent-first LRU eviction preserving root sessions when spawning >32 concurrent/sequential subagents.
+
+### Added
+- **Full-Power ("满血模式") Coordination**: Reads shared session state via `Symbol.for('dsh.harness.fullPowerSessions')`; when active, lifts long-tail tool restrictions, skips read deduplication, and raises compaction thresholds to `32 KiB`.
+- **Rust `1.100.1` Toolchain & CI Mirror Sync**: Added `rust-toolchain.toml` (`1.100.1`), updated CI pipelines to Rust `1.100.1`, and added leak-proof `GIT_CONFIG_GLOBAL` GitHub mirror push on `tag_push`.
+
 ## [1.3.6] - 2026-12-24
 
 ### Fixed

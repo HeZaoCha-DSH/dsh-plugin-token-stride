@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 
 const MAX_REFS_PER_SESSION: usize = 64;
 const MAX_BYTES_PER_SESSION: usize = 32 * 1024 * 1024;
-const MAX_SESSIONS: usize = 32;
+const MAX_SESSIONS: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
