@@ -4,6 +4,13 @@ All notable changes to `dsh-token-stride` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-25
+
+### Fixed
+- **Crash-Safe Atomic `batchEdit` Writes**: Replaced predictable temp filenames in `crates/stride-core/src/batch.rs` (`write_atomic_bytes`) with unique `OpenOptions::create_new` handles, explicit `sync_all()`, handle drop before `rename()`, and automatic temp-file cleanup on failure/partial errors (verified with 4-thread concurrency and simulated rename-failure regression tests).
+- **Windows Cross-Slash `dedupRead` Key Normalization**: Normalized `\` and `/` separators identically in exported `buildReadKey()` (`src/plugin.ts`) so repeated reads across mixed Windows path styles fold consistently without stale cache leaks.
+- **Exception-Safe `inflightStart` Cleanup**: Wrapped `tools/pre-execute` dispatch bookkeeping in `try / catch` so `deny`, `block`, and thrown errors never leak in-flight latency entries.
+
 ## [1.4.0] - 2026-12-25
 
 ### Fixed
