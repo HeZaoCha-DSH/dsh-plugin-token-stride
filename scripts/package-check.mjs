@@ -12,8 +12,9 @@ const currentPlatform = `${process.platform}-${process.arch}`
 const MULTI_NATIVE_TARGETS = ['linux-x64', 'win32-x64', 'linux-arm64']
 
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-if (!pkg?.engines?.dsh || !String(pkg.engines.dsh).includes('0.3.')) {
-  console.error(`package:check failed: engines.dsh must target 0.3.x, got ${String(pkg?.engines?.dsh)}`)
+const dshRange = String(pkg?.engines?.dsh ?? '')
+if (!dshRange || (!dshRange.includes('0.3.') && !dshRange.includes('0.4.'))) {
+  console.error(`package:check failed: engines.dsh must target 0.3.x/0.4.x, got ${dshRange}`)
   process.exit(1)
 }
 
