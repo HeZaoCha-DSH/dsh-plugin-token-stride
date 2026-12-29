@@ -202,7 +202,7 @@ pub fn resolve_safe_path(
         .to_string_lossy()
         .replace('\\', "/");
 
-    if is_credential_path(&rel) {
+    if is_credential_path(&rel) || is_credential_path(&canonical_target.to_string_lossy()) {
         return Err("CREDENTIAL_DENIED: reading or writing credential files is blocked".to_owned());
     }
 
@@ -326,7 +326,7 @@ fn walk_dir(root: &Path, current: &Path, out: &mut Vec<IndexedFile>) {
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if is_credential_path(&rel) {
+            if is_credential_path(&rel) || is_credential_path(&path.to_string_lossy()) {
                 continue;
             }
             let modified_ms = meta
@@ -361,5 +361,19 @@ mod tests {
         let tmp = std::env::temp_dir();
         let err = resolve_safe_path(&tmp, "../secret.txt").expect_err("traversal blocked");
         assert!(err.contains("POLICY_DENIED"));
+
+        assert!(is_credential_path(r"C:\Users\alice\.aws\config"));
+        assert!(is_credential_path("/home/alice/.ssh/config"));
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("stride-cred-root-{}", std::process::id()));
+        let sub_root = base.join("nested");
+        std::fs::create_dir_all(&sub_root).expect("create temp dir");
+        let cred_file = sub_root.join("credentials.json");
+        std::fs::write(&cred_file, "{}\n").expect("write temp credential");
+        let full_err =
+            resolve_safe_path(&sub_root, "credentials.json").expect_err("credential blocked");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(full_err.contains("CREDENTIAL_DENIED"));
     }
 }

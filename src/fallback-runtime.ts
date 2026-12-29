@@ -108,7 +108,40 @@ const WRITE_TOOLS = [
 ]
 
 const SHELL_TOOLS = ['bash', 'pwsh', 'ops_bash', 'shell', 'run_command']
-const DOC_TOOLS = ['ops_read_pdf', 'ops_read_docx', 'ops_read_table']
+const DOC_TOOLS = [
+  'ops_read_pdf',
+  'ops_read_docx',
+  'ops_read_table',
+  'document_render',
+  'document_convert',
+  'document_recalculate',
+]
+
+const ROUTER_STOPWORDS = new Set([
+  'tool',
+  'list',
+  'read',
+  'get',
+  'set',
+  'open',
+  'close',
+  'edit',
+  'view',
+  'create',
+  'update',
+  'delete',
+  'remove',
+  'enter',
+  'exit',
+  'send',
+  'status',
+  'tree',
+  'pull',
+  'reply',
+  'tasks',
+  'event',
+  'code',
+])
 
 const FNV_OFFSET = 0xcbf29ce484222325n
 const FNV_PRIME = 0x100000001b3n
@@ -257,7 +290,7 @@ function resolveSafePath(
   }
 
   const relPath = relative(canonicalRoot, canonicalTarget).replaceAll('\\', '/')
-  if (isCredentialPath(relPath)) {
+  if (isCredentialPath(relPath) || isCredentialPath(canonicalTarget)) {
     return { ok: false, error: 'CREDENTIAL_DENIED: reading or writing credential files is blocked' }
   }
   return { ok: true, fullPath: canonicalTarget, relPath }
@@ -845,7 +878,7 @@ export class JsFallbackStrideRuntime implements RawStrideRuntime {
         targets.add(desc.name)
         continue
       }
-      const tokens = nameLower.split(/[_.-]/).filter((tok) => tok.length >= 4 && !['tool', 'list', 'read', 'get', 'set'].includes(tok))
+      const tokens = nameLower.split(/[_.-]/).filter((tok) => tok.length >= 4 && !ROUTER_STOPWORDS.has(tok))
       if (tokens.some((tok) => lower.includes(tok))) targets.add(desc.name)
     }
 
@@ -898,7 +931,7 @@ export class JsFallbackStrideRuntime implements RawStrideRuntime {
             walk(full)
           } else if (st.isFile()) {
             const relPath = relative(canonicalRoot, full).replaceAll('\\', '/')
-            if (isCredentialPath(relPath)) continue
+            if (isCredentialPath(relPath) || isCredentialPath(full)) continue
             files.push({ relPath, bytes: st.size, modifiedMs: Math.trunc(st.mtimeMs) })
           }
         } catch {
