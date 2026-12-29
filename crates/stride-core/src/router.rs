@@ -83,7 +83,14 @@ const WRITE_TOOLS: &[&str] = &[
 ];
 
 const SHELL_TOOLS: &[&str] = &["bash", "pwsh", "ops_bash", "shell", "run_command"];
-const DOC_TOOLS: &[&str] = &["ops_read_pdf", "ops_read_docx", "ops_read_table"];
+const DOC_TOOLS: &[&str] = &[
+    "ops_read_pdf",
+    "ops_read_docx",
+    "ops_read_table",
+    "document_render",
+    "document_convert",
+    "document_recalculate",
+];
 
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack.contains(n))
@@ -204,7 +211,33 @@ pub fn route_tools(
         let tokens: Vec<&str> = name_lower
             .split(['_', '-', '.'])
             .filter(|tok| {
-                tok.len() >= 4 && !matches!(*tok, "tool" | "list" | "read" | "get" | "set")
+                tok.len() >= 4
+                    && !matches!(
+                        *tok,
+                        "tool"
+                            | "list"
+                            | "read"
+                            | "get"
+                            | "set"
+                            | "open"
+                            | "close"
+                            | "edit"
+                            | "view"
+                            | "create"
+                            | "update"
+                            | "delete"
+                            | "remove"
+                            | "enter"
+                            | "exit"
+                            | "send"
+                            | "status"
+                            | "tree"
+                            | "pull"
+                            | "reply"
+                            | "tasks"
+                            | "event"
+                            | "code"
+                    )
             })
             .collect();
         if tokens.iter().any(|tok| lower.contains(tok)) {
@@ -352,5 +385,42 @@ mod tests {
             assert!(!plan.hidden_tools.contains(&core.to_owned()));
         }
         assert!(plan.hidden_tools.contains(&"jira_create_ticket".to_owned()));
+    }
+
+    #[test]
+    fn ignores_generic_action_verbs_so_edit_or_open_prompts_keep_schedule_and_terminal_hidden() {
+        let tools = vec![
+            ToolDescriptor {
+                name: "read".into(),
+                description: "Read file".into(),
+            },
+            ToolDescriptor {
+                name: "edit".into(),
+                description: "Edit file".into(),
+            },
+            ToolDescriptor {
+                name: "schedule_edit".into(),
+                description: "Edit scheduled reminder".into(),
+            },
+            ToolDescriptor {
+                name: "terminal_open".into(),
+                description: "Open persistent terminal".into(),
+            },
+        ];
+        let plan = route_tools(
+            "This session opened in workspace: please edit src/sample.ts and update code",
+            &tools,
+            &[],
+        );
+        assert!(plan.hidden_tools.contains(&"schedule_edit".to_owned()));
+        assert!(plan.hidden_tools.contains(&"terminal_open".to_owned()));
+
+        let unlocked = route_tools(
+            "Open a persistent terminal and check schedule reminders",
+            &tools,
+            &[],
+        );
+        assert!(unlocked.allow_tools.contains(&"schedule_edit".to_owned()));
+        assert!(unlocked.allow_tools.contains(&"terminal_open".to_owned()));
     }
 }

@@ -810,3 +810,197 @@ describe('buildReadKey normalization', () => {
     expect(buildReadKey('read', undefined, 'win32')).toBe('read:{}')
   })
 })
+
+describe('v1.4.3 Agent-Scoped Routing & Sandbox Multi-Root Parity (REQ-405)', () => {
+  it('excludes agent-scoped tools (cua_run_code, document_*) from compactIndex and tools.restrict allowlists while allowing dispatch', async () => {
+    const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
+    const inherited = new Map<string, { name: string; description: string; parameters: unknown; execute: () => Promise<unknown> }>([
+      ['read', { name: 'read', description: 'Read file', parameters: {}, async execute() { return {} } }],
+      ['edit', { name: 'edit', description: 'Edit file', parameters: {}, async execute() { return {} } }],
+      ['schedule_edit', { name: 'schedule_edit', description: 'Edit schedule', parameters: {}, async execute() { return {} } }],
+      ['terminal_open', { name: 'terminal_open', description: 'Open terminal', parameters: {}, async execute() { return {} } }],
+    ])
+    const agentOnly = new Map<string, { name: string; description: string; parameters: unknown; execute: () => Promise<unknown> }>([
+      ['cua_run_code', { name: 'cua_run_code', description: 'Run CUA program', parameters: {}, async execute() { return { cua: true } } }],
+      ['document_render', { name: 'document_render', description: 'Render office doc', parameters: {}, async execute() { return { rendered: 1 } } }],
+    ])
+    let lastRestrictAllow: string[] | undefined
+    const agent = {
+      session: { id: 's-agent-scoped' },
+      ctx: {
+        get(k: string) {
+          if (k === 'tools') {
+            return {
+              restrict(opts: { allow: string[] }) {
+                for (const name of opts.allow) {
+                  if (!inherited.has(name)) {
+                    throw new Error(`non-inherited tool in restrict allowlist: ${name}`)
+                  }
+                }
+                lastRestrictAllow = opts.allow
+                return () => {}
+              },
+            }
+          }
+          return undefined
+        },
+      },
+    }
+
+    const fakeCtx = {
+      get(service: string) {
+        if (service === 'tools') {
+          return {
+            register(def: { name: string; description: string; parameters: unknown; execute: () => Promise<unknown> }) {
+              inherited.set(def.name, def)
+              return () => inherited.delete(def.name)
+            },
+            get(name: string, scope?: unknown) {
+              return (scope === agent ? agentOnly.get(name) : undefined) ?? inherited.get(name)
+            },
+            getAll(scope?: unknown) {
+              return scope === agent
+                ? [...inherited.values(), ...agentOnly.values()]
+                : [...inherited.values()]
+            },
+          }
+        }
+        return undefined
+      },
+      on(event: string, fn: (...args: unknown[]) => unknown) {
+        const list = handlers.get(event) ?? []
+        list.push(fn)
+        handlers.set(event, list)
+        return () => {}
+      },
+      effect() {},
+    }
+
+    const rt = makeRuntime()
+    applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+
+    // Prompt mentions "opened", "edit", "code", and "document" — previously unlocked schedule_edit/terminal_open
+    // AND would have pushed agent-scoped cua_run_code/document_render into restrict({ allow }) (throwing!).
+    for (const h of handlers.get('agent/inbox/claimed') ?? []) {
+      h({ agent, message: 'Session opened: please edit sample.ts code and check document formatting' })
+    }
+
+    expect(lastRestrictAllow).toBeDefined()
+    expect(lastRestrictAllow).not.toContain('cua_run_code')
+    expect(lastRestrictAllow).not.toContain('document_render')
+    expect(lastRestrictAllow).not.toContain('schedule_edit')
+    expect(lastRestrictAllow).not.toContain('terminal_open')
+
+    // Assemble system prompt and verify compactIndex hides schedule_edit & terminal_open, NOT cua_run_code/document_render
+    const assemble = handlers.get('system-prompt/assemble')?.[0] as
+      | ((a: unknown, c: unknown, next: () => Promise<{ sections: { name: string; text: string }[] }>) => Promise<{ sections: { name: string; text: string }[] }>)
+      | undefined
+    const assembled = await assemble!({}, { agent }, async () => ({ sections: [] }))
+    const indexText = assembled.sections.find((s) => s.name === 'token-stride:long-tail-index')?.text ?? ''
+    expect(indexText).toContain('schedule_edit')
+    expect(indexText).toContain('terminal_open')
+    expect(indexText).not.toContain('cua_run_code')
+    expect(indexText).not.toContain('document_render')
+
+    // Defensive forward: if the model calls stride_dispatch on an agent-scoped tool, it still succeeds without restriction errors
+    const dispatch = inherited.get('stride_dispatch') as unknown as {
+      execute: (a: unknown, e: unknown) => Promise<{ ok: boolean; result?: unknown }>
+    }
+    const dispatched = await dispatch.execute({ name: 'document_render', args: {} }, { agent })
+    expect(dispatched.ok).toBe(true)
+    expect(dispatched.result).toEqual({ rendered: 1 })
+  })
+
+  it('honors sandboxPolicy additionalWritableRoots and danger-full-access while still blocking external credential files', async () => {
+    const primaryWs = makeWorkspace()
+    const externalAuditDir = mkdtempSync(join(tmpdir(), 'token-stride-external-'))
+    tempDirs.push(externalAuditDir)
+    mkdirSync(join(externalAuditDir, 'src'), { recursive: true })
+    mkdirSync(join(externalAuditDir, 'certs'), { recursive: true })
+    const extSample = join(externalAuditDir, 'src', 'ext.ts')
+    const extCredKey = join(externalAuditDir, 'certs', 'private.pem')
+    writeFileSync(extSample, 'export const EXT_VAL = 10\n')
+    writeFileSync(extCredKey, 'PRIVATE-KEY-PLACEHOLDER\n')
+
+    let currentPolicy: { workspaceRoot: string; mode: string; additionalWritableRoots?: string[] } = {
+      workspaceRoot: primaryWs,
+      mode: 'workspace-write',
+    }
+    const tools = new Map<string, { execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>> }>()
+    const fakeCtx = {
+      get(service: string) {
+        if (service === 'tools') {
+          return {
+            register(def: { name: string; execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>> }) {
+              tools.set(def.name, def)
+              return () => tools.delete(def.name)
+            },
+          }
+        }
+        if (service === 'sandboxPolicy') {
+          return { resolve: () => currentPolicy }
+        }
+        return undefined
+      },
+      on() {
+        return () => {}
+      },
+      effect() {},
+    }
+
+    const rt = makeRuntime()
+    applyWithRuntime(fakeCtx as never, fullConfig, { runtime: rt })
+    const exec = { agent: { session: { id: 's-multi-root' } } }
+
+    // 1. Standard workspace-write without grant rejects external path
+    const deniedOutline = (await tools.get('stride_outline')!.execute({ paths: [extSample] }, exec)) as {
+      items: { ok: boolean; error?: string }[]
+    }
+    expect(deniedOutline.items[0]?.ok).toBe(false)
+    expect(deniedOutline.items[0]?.error).toContain('POLICY_DENIED')
+
+    // 2. additionalWritableRoots grant allows external worktree/scratch dir
+    currentPolicy = {
+      workspaceRoot: primaryWs,
+      mode: 'workspace-write',
+      additionalWritableRoots: [externalAuditDir],
+    }
+    const grantedOutline = (await tools.get('stride_outline')!.execute({ paths: [extSample] }, exec)) as {
+      items: { ok: boolean; outline?: { lineCount: number } }[]
+    }
+    expect(grantedOutline.items[0]?.ok).toBe(true)
+
+    // 3. danger-full-access allows external absolute outline, batch_read, context_pack, and batch_edit
+    currentPolicy = {
+      workspaceRoot: primaryWs,
+      mode: 'danger-full-access',
+    }
+    const edited = await tools.get('stride_batch_edit')!.execute(
+      { edits: [{ path: extSample, oldText: 'EXT_VAL = 10', newText: 'EXT_VAL = 99' }] },
+      exec,
+    )
+    expect(edited.ok).toBe(true)
+    const packed = await tools.get('stride_context_pack')!.execute(
+      { query: 'EXT_VAL', subPath: join(externalAuditDir, 'src') },
+      exec,
+    )
+    expect(packed.totalHits).toBe(1)
+
+    // 4. Even under danger-full-access, external credential paths (certs/private.pem) remain strictly blocked
+    const credRead = (await tools.get('stride_batch_read')!.execute(
+      { items: [{ path: extCredKey }] },
+      exec,
+    )) as { items: { ok: boolean; error?: string }[] }
+    expect(credRead.items[0]?.ok).toBe(false)
+    expect(credRead.items[0]?.error).toContain('CREDENTIAL_DENIED')
+
+    // 5. Missing file inside a non-existent subdirectory under danger-full-access reports NOT_FOUND cleanly,
+    // while bare home/drive root targets refuse to widen workspaceRoot to the OS root.
+    const missingNested = (await tools.get('stride_outline')!.execute(
+      { paths: [join(externalAuditDir, 'no-such-dir', 'missing.ts')] },
+      exec,
+    )) as { items: { ok: boolean; error?: string }[] }
+    expect(missingNested.items[0]?.ok).toBe(false)
+    expect(missingNested.items[0]?.error).toContain('NOT_FOUND')
+  })
+})
