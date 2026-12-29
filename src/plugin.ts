@@ -1,5 +1,8 @@
+import { existsSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { ToolDefinition, ToolExecution, ToolExecutionResult, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { Config } from './config.js'
 import {
@@ -41,6 +44,7 @@ export interface ApplyOptions {
 interface SessionRouteState {
   unlocked: Set<string>
   hiddenTools: Set<string>
+  agentScopedTools: Set<string>
   compactIndex: string
   lastPrompt: string
   isSubagent: boolean
@@ -97,6 +101,7 @@ function ensureRouteState(
   const created: SessionRouteState = {
     unlocked: new Set<string>(),
     hiddenTools: new Set<string>(),
+    agentScopedTools: new Set<string>(),
     compactIndex: '',
     lastPrompt: initialPrompt,
     isSubagent: subagent,
@@ -168,14 +173,71 @@ function collectLiveCallIds(options: GenerateOptions): string[] {
   return ids
 }
 
+interface ResolvedSandboxPolicy {
+  workspaceRoot: string
+  additionalRoots: string[]
+  dangerFullAccess: boolean
+  readOnly: boolean
+}
+
+function isPathWithinRoot(rootPath: string, candidatePath: string): boolean {
+  const normRoot = process.platform === 'win32' ? resolve(rootPath).toLowerCase() : resolve(rootPath)
+  const normCandidate = process.platform === 'win32' ? resolve(candidatePath).toLowerCase() : resolve(candidatePath)
+  const rel = relative(normRoot, normCandidate)
+  if (rel === '') return true
+  if (isAbsolute(rel)) return false
+  return rel !== '..' && !rel.startsWith(`..${sep}`)
+}
+
+function isSafeDynamicRoot(dirPath: string): boolean {
+  const normalized = resolve(dirPath)
+  if (dirname(normalized) === normalized) return false
+  const stripped = normalized.replace(/^[A-Za-z]:[\\/]+/, '').replace(/^\/+/, '')
+  const segments = stripped.split(/[\\/]+/).filter(Boolean)
+  if (segments.length < 2) return false
+  const firstSeg = segments[0]!.toLowerCase()
+  if ((firstSeg === 'users' || firstSeg === 'home') && segments.length <= 2) return false
+  return true
+}
+
+function findCommonExistingDir(absPaths: readonly string[]): string | null {
+  if (absPaths.length === 0) return null
+  const resolved = absPaths.map((p) => resolve(p))
+  let cur = dirname(resolved[0]!)
+  try {
+    if (existsSync(resolved[0]!) && statSync(resolved[0]!).isDirectory()) cur = resolved[0]!
+  } catch {
+    // Missing leaf file falls back to parent directory lookup below.
+  }
+  while (true) {
+    let dirExists = false
+    try {
+      dirExists = existsSync(cur) && statSync(cur).isDirectory()
+    } catch {
+      dirExists = false
+    }
+    if (dirExists && resolved.every((p) => isPathWithinRoot(cur, p))) break
+    const parent = dirname(cur)
+    if (parent === cur) return null
+    cur = parent
+  }
+  return isSafeDynamicRoot(cur) ? cur : null
+}
+
 function resolveWorkspacePolicy(
   ctx: Context,
   exec: ToolRunContext | undefined,
   fallback?: string,
-): { workspaceRoot: string; readOnly: boolean } {
+): ResolvedSandboxPolicy {
   try {
     const policySvc = ctx.get('sandboxPolicy') as
-      | { resolve?: (input: { session: unknown }) => { workspaceRoot?: string; mode?: string } }
+      | {
+          resolve?: (input: { session: unknown }) => {
+            workspaceRoot?: string
+            mode?: string
+            additionalWritableRoots?: readonly string[]
+          }
+        }
       | undefined
     const session = exec?.agent?.session
     if (policySvc?.resolve && session) {
@@ -184,17 +246,42 @@ function resolveWorkspacePolicy(
         typeof resolved?.workspaceRoot === 'string' && resolved.workspaceRoot.length > 0
           ? resolved.workspaceRoot
           : (fallback ?? process.cwd())
-      const writable = resolved?.mode === 'workspace-write' || resolved?.mode === 'danger-full-access'
-      return { workspaceRoot: root, readOnly: !writable }
+      const additionalRoots = Array.isArray(resolved?.additionalWritableRoots)
+        ? resolved.additionalWritableRoots.filter(
+            (r): r is string => typeof r === 'string' && isAbsolute(r) && !r.includes('\0'),
+          )
+        : []
+      const dangerFullAccess = resolved?.mode === 'danger-full-access'
+      const writable = resolved?.mode === 'workspace-write' || dangerFullAccess
+      return { workspaceRoot: root, additionalRoots, dangerFullAccess, readOnly: !writable }
     }
   } catch {
     // Fail closed when sandboxPolicy throws or is unavailable.
   }
-  return { workspaceRoot: fallback ?? process.cwd(), readOnly: true }
+  return { workspaceRoot: fallback ?? process.cwd(), additionalRoots: [], dangerFullAccess: false, readOnly: true }
 }
 
-function resolveWorkspaceRoot(ctx: Context, exec: ToolRunContext | undefined, fallback?: string): string {
-  return resolveWorkspacePolicy(ctx, exec, fallback).workspaceRoot
+function selectEffectiveRoot(policy: ResolvedSandboxPolicy, rawPaths: readonly string[]): string {
+  const paths = rawPaths.filter((p) => typeof p === 'string' && p.length > 0 && !p.includes('\0'))
+  if (paths.length === 0 || paths.some((p) => !isAbsolute(p))) return policy.workspaceRoot
+  if (paths.every((p) => isPathWithinRoot(policy.workspaceRoot, p))) return policy.workspaceRoot
+  for (const extra of policy.additionalRoots) {
+    if (paths.every((p) => isPathWithinRoot(extra, p))) return extra
+  }
+  if (policy.dangerFullAccess) {
+    const common = findCommonExistingDir(paths)
+    if (common !== null) return common
+  }
+  return policy.workspaceRoot
+}
+
+function resolveWorkspaceRoot(
+  ctx: Context,
+  exec: ToolRunContext | undefined,
+  fallback?: string,
+  targetPaths: readonly string[] = [],
+): string {
+  return selectEffectiveRoot(resolveWorkspacePolicy(ctx, exec, fallback), targetPaths)
 }
 
 function extractUserMessageText(message: unknown): string {
@@ -225,6 +312,21 @@ function listDescriptors(toolsSvc: unknown, scope?: unknown): ToolDescriptor[] {
   return list.map((t) => ({ name: t.name, description: t.description ?? '' }))
 }
 
+function listInheritedNames(ctx: Context, toolsSvc: unknown, agent: AgentLike): Set<string> | null {
+  let parentScope: unknown
+  try {
+    parentScope = scopeParentOf(agent as never) ?? scopeOf(ctx)
+  } catch {
+    parentScope = undefined
+  }
+  if (parentScope !== undefined && parentScope !== agent) {
+    const parentList = listDescriptors(toolsSvc, parentScope)
+    if (parentList.length > 0) return new Set(parentList.map((d) => d.name))
+  }
+  const hostList = listDescriptors(toolsSvc, undefined)
+  if (hostList.length > 0) return new Set(hostList.map((d) => d.name))
+  return null
+}
 export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOptions = {}): StrideRuntimeClient {
   const rt = options.runtime ?? loadStrideRuntime(options.addonPath)
   const inflightStart = new Map<string, number>()
@@ -380,7 +482,15 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const state = sessionId ? routesBySession.get(sessionId) : undefined
         const wasHidden = Boolean(state?.hiddenTools.has(targetName))
         const alreadyUnlocked = Boolean(state?.unlocked.has(targetName))
-        if (!state || (!wasHidden && !alreadyUnlocked)) {
+        const isAgentScoped =
+          Boolean(state?.agentScopedTools.has(targetName)) ||
+          Boolean(
+            state &&
+              exec?.agent &&
+              toolsService?.get?.(targetName, exec.agent) &&
+              !(listInheritedNames(ctx, toolsService, exec.agent)?.has(targetName) ?? true),
+          )
+        if (!state || (!wasHidden && !alreadyUnlocked && !isAgentScoped)) {
           return {
             ok: false,
             error: `DISPATCH_DENIED: ${targetName} is not in this session's hidden long-tail index.`,
@@ -469,7 +579,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
       async execute(rawArgs: unknown, exec) {
         const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
         const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === 'string') : []
-        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
+        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback, paths)
         return { items: await rt.outlineFiles(root, paths) } as unknown as Record<string, unknown>
       },
     })
@@ -505,7 +615,7 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
         const filePath = typeof args.path === 'string' ? args.path : ''
         const symbols = Array.isArray(args.symbols) ? args.symbols.filter((s): s is string => typeof s === 'string') : []
-        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
+        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback, filePath ? [filePath] : [])
         return (await rt.readSymbols(root, filePath, symbols)) as unknown as Record<string, unknown>
       },
     })
@@ -534,8 +644,13 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const query = typeof args.query === 'string' ? args.query : ''
         const subPath = typeof args.subPath === 'string' ? args.subPath : undefined
         const maxTokens = typeof args.maxTokens === 'number' ? args.maxTokens : 2000
-        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
-        return (await rt.contextPack(root, query, subPath, maxTokens)) as unknown as Record<string, unknown>
+        const policy = resolveWorkspacePolicy(ctx, exec, options.workspaceRootFallback)
+        const root = subPath && isAbsolute(subPath) ? selectEffectiveRoot(policy, [subPath]) : policy.workspaceRoot
+        const effectiveSubPath =
+          subPath && isAbsolute(subPath) && root !== policy.workspaceRoot
+            ? relative(root, resolve(subPath)).replaceAll('\\', '/') || undefined
+            : subPath
+        return (await rt.contextPack(root, query, effectiveSubPath, maxTokens)) as unknown as Record<string, unknown>
       },
     })
 
@@ -561,7 +676,8 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
         const items = Array.isArray(args.items) ? (args.items as BatchReadRequest[]) : []
         const maxTotalBytes = typeof args.maxTotalBytes === 'number' ? args.maxTotalBytes : 65536
-        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback)
+        const itemPaths = items.map((it) => (it && typeof it.path === 'string' ? it.path : '')).filter(Boolean)
+        const root = resolveWorkspaceRoot(ctx, exec, options.workspaceRootFallback, itemPaths)
         return (await rt.batchRead(root, items, maxTotalBytes)) as unknown as Record<string, unknown>
       },
     })
@@ -586,8 +702,10 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
       async execute(rawArgs: unknown, exec) {
         const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
         const edits = Array.isArray(args.edits) ? (args.edits as BatchEditOp[]) : []
-        const { workspaceRoot, readOnly } = resolveWorkspacePolicy(ctx, exec, options.workspaceRootFallback)
-        return (await rt.batchEdit(workspaceRoot, readOnly, edits)) as unknown as Record<string, unknown>
+        const policy = resolveWorkspacePolicy(ctx, exec, options.workspaceRootFallback)
+        const editPaths = edits.map((op) => (op && typeof op.path === 'string' ? op.path : '')).filter(Boolean)
+        const effectiveRoot = selectEffectiveRoot(policy, editPaths)
+        return (await rt.batchEdit(effectiveRoot, policy.readOnly, edits)) as unknown as Record<string, unknown>
       },
     })
   }
@@ -602,13 +720,22 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
         state.restriction?.()
         state.restriction = undefined
         const available = listDescriptors(toolsService, agent)
+        const inheritedNames = listInheritedNames(ctx, toolsService, agent)
+        const inheritedAvailable =
+          inheritedNames !== null ? available.filter((d) => inheritedNames.has(d.name)) : available
+        state.agentScopedTools = new Set(
+          inheritedNames !== null ? available.filter((d) => !inheritedNames.has(d.name)).map((d) => d.name) : [],
+        )
         if (isFullPowerSession(sessionId)) {
-          for (const d of available) state.unlocked.add(d.name)
+          for (const d of inheritedAvailable) state.unlocked.add(d.name)
           state.hiddenTools.clear()
           state.compactIndex = ''
           return
         }
-        const plan = rt.routeTools(state.lastPrompt || '', available, Array.from(state.unlocked))
+        const priorUnlocked =
+          inheritedNames !== null ? Array.from(state.unlocked).filter((n) => inheritedNames.has(n)) : Array.from(state.unlocked)
+        state.unlocked = new Set(priorUnlocked)
+        const plan = rt.routeTools(state.lastPrompt || '', inheritedAvailable, priorUnlocked)
         for (const t of plan.allowTools) state.unlocked.add(t)
         state.hiddenTools = new Set(plan.hiddenTools)
         state.compactIndex = plan.compactIndex
@@ -693,7 +820,11 @@ export function applyWithRuntime(ctx: Context, config: Config, options: ApplyOpt
               }
               const visible = listDescriptors(toolsService, agent)
               const needsInit = !state && visible.length > 38
-              const needsReclamp = Boolean(state && state.unlocked.size > 0 && visible.length > state.unlocked.size + 4)
+              const needsReclamp = Boolean(
+                state &&
+                  state.unlocked.size > 0 &&
+                  visible.length > state.unlocked.size + state.agentScopedTools.size + 4,
+              )
               if (needsInit || needsReclamp) {
                 if (!state) {
                   const msgs = Array.isArray((payload as { messages?: unknown[] })?.messages)

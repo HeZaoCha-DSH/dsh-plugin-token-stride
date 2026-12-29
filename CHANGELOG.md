@@ -4,6 +4,14 @@ All notable changes to `dsh-token-stride` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.3] - 2026-12-29
+
+### Fixed
+- **Agent-Scoped Dynamic Tool Isolation in Zero-Turn Routing**: Excluded non-inherited agent-scoped tools (such as `cua_run_code` and `skill("office")`-activated `document_render` / `document_convert` / `document_recalculate`) from `routeTools` and `scopedTools.restrict({ allow })`, eliminating duplicate entries in `token-stride:long-tail-index` and preventing `tools.restrict()` exceptions when agent-scoped tools are present or dispatched.
+- **Generic Verb Stopword Filtering (`router.rs` & `fallback-runtime.ts`)**: Filtered generic action tokens (`open`, `close`, `edit`, `view`, `create`, `update`, `delete`, `remove`, `enter`, `exit`, `send`, `status`, `tree`, `pull`, `reply`, `tasks`, `event`, `code`) during token-based zero-turn matching so ordinary prompts containing `"edit"` or `"opened in ..."` no longer prematurely unlock `schedule_edit` or `terminal_open`.
+- **`sandboxPolicy` Multi-Root & `danger-full-access` Alignment + Full-Path Credential Firewall**: `stride_outline`, `stride_read_symbol`, `stride_context_pack`, `stride_batch_read`, and `stride_batch_edit` now honor `sandboxPolicy` `additionalWritableRoots` (e.g. linked git worktrees) and explicit `danger-full-access` absolute paths (refusing filesystem root `/` or drive roots), while enforcing `is_credential_path` on both relative and canonical full paths across Rust (`index.rs`) and JS fallback (`fallback-runtime.ts`).
+- **Exact npm SemVer Prerelease Range**: Updated `engines.dsh` to `>=0.3.0-rc.2 <0.4 || >=0.4.0-rc.1 <0.5` and normalized `repository.url` to `git+https://...`.
+
 ## [1.4.2] - 2026-12-28
 
 ### Changed
